@@ -93,8 +93,8 @@ pytest
    detecta o FastAPI em `app/main.py` sozinha.
 2. No projeto, em **Storage**, crie um banco **Neon Postgres** (plano Free) e
    conecte ao projeto. Isso preenche a variável `DATABASE_URL`.
-3. Em **Settings → Environment Variables**, crie `JWT_SECRET_KEY` com um valor
-   aleatório (`openssl rand -hex 32`).
+3. (Opcional) Em **Settings → Environment Variables**, crie `JWT_SECRET_KEY`
+   (`openssl rand -hex 32`). Sem ela, a API gera uma chave e a guarda no banco.
 4. Faça um **Redeploy** e abra a URL do projeto: deve aparecer a documentação da API.
 
 As tabelas são criadas automaticamente na primeira execução. Se o frontend usar um

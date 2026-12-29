@@ -5,6 +5,12 @@ from sqlalchemy.sql import func
 from app.database import Base
 
 
+class Configuracao(Base):
+    __tablename__ = "configuracoes"
+
+    chave = Column(String, primary_key=True)
+    valor = Column(String, nullable=False)
+
 class User(Base):
     __tablename__ = "users"
 

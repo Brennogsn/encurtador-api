@@ -1,5 +1,7 @@
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Optional
 
 import jwt
@@ -7,21 +9,34 @@ from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from passlib.context import CryptContext
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.database import get_db
-from app.models import User
+from app.database import SessionLocal, get_db
+from app.models import Configuracao, User
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
 
-if not SECRET_KEY:
-    raise RuntimeError(
-        "JWT_SECRET_KEY não configurada. Copie .env.example para .env e defina um valor."
-    )
+
+@lru_cache
+def obter_chave_jwt() -> str:
+    """Usa JWT_SECRET_KEY; sem ela, gera uma chave aleatória e a guarda no banco."""
+    if chave := os.getenv("JWT_SECRET_KEY"):
+        return chave
+
+    with SessionLocal() as db:
+        # Se várias instâncias subirem juntas, só a primeira grava; todas leem a mesma chave.
+        db.execute(
+            insert(Configuracao)
+            .values(chave="jwt_secret_key", valor=secrets.token_hex(32))
+            .on_conflict_do_nothing()
+        )
+        db.commit()
+        return db.get(Configuracao, "jwt_secret_key").valor
+
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -42,7 +57,7 @@ def criar_access_token(dados: dict, expires_delta: Optional[timedelta] = None) -
         expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     to_encode.update({"exp": expira})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, obter_chave_jwt(), algorithm=ALGORITHM)
 
 
 def get_current_user(
@@ -55,7 +70,7 @@ def get_current_user(
     )
 
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, obter_chave_jwt(), algorithms=[ALGORITHM])
         user_id = payload.get("sub")
         if user_id is None:
             raise credenciais_invalidas

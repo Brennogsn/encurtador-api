@@ -2,11 +2,12 @@ import uuid
 from datetime import datetime, time, timedelta
 
 import pytest
-from app import routes
+from fastapi.testclient import TestClient
+
+from app import auth, routes
 from app.database import SessionLocal, normalizar_url
 from app.main import app
 from app.models import Click, Link
-from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
@@ -335,3 +336,13 @@ def test_cors_libera_frontend_da_vercel():
     assert "access-control-allow-origin" not in client.get(
         "/auth/me", headers={"Origin": "https://outro-site.com"}
     ).headers
+
+
+def test_chave_jwt_gerada_e_reaproveitada(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    auth.obter_chave_jwt.cache_clear()
+    primeira = auth.obter_chave_jwt()
+    auth.obter_chave_jwt.cache_clear()  # simula outra instância subindo
+    assert len(primeira) == 64
+    assert auth.obter_chave_jwt() == primeira
+    auth.obter_chave_jwt.cache_clear()
