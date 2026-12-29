@@ -106,7 +106,7 @@ domínio próprio, inclua-o em `CORS_ORIGINS`.
 app/
   main.py       # instancia o FastAPI, CORS e inclui as rotas
   database.py   # conexão com o Postgres (SQLAlchemy)
-  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, Configuracao
+  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, InteresseDominio, Configuracao
   schemas.py    # schemas Pydantic (validação de entrada/saída)
   routes.py     # todas as rotas da API
   auth.py       # hash de senha, criação/validação de JWT
@@ -128,6 +128,7 @@ tests/
 | PATCH  | `/links/{codigo}`  | sim          | Troca o destino de um link          |
 | GET    | `/dashboard/resumo` | sim         | Totais, últimos 7 dias, dispositivos e top links |
 | GET    | `/estatisticas/evolucao` | sim    | Cliques por `dia`, `semana` ou `mes` |
+| GET, PUT, DELETE | `/dominios/interesse` | sim | Lista de espera do domínio personalizado |
 | PUT    | `/auth/senha`      | sim          | Altera a senha                      |
 | DELETE | `/auth/me`         | sim          | Exclui a conta e todos os dados     |
 | GET    | `/stats/{codigo}`  | não          | Estatísticas de um link             |

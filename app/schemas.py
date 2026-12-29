@@ -32,6 +32,20 @@ class LinkTesteResponse(LinkResponse):
 class ResgatarLink(BaseModel):
     token: str
 
+class InteresseDominioCreate(BaseModel):
+    dominio: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            to_lower=True,
+            max_length=253,
+            pattern=r"^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$",
+        ),
+    ]
+
+class InteresseDominioResponse(BaseModel):
+    dominio: str | None
+
 class StatsResponse(BaseModel):
     codigo_curto: str
     url_original: str

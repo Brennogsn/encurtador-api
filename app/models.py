@@ -44,6 +44,15 @@ class TesteVisitante(Base):
     ip_hash = Column(String, index=True, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
 
+class InteresseDominio(Base):
+    """Lista de espera do domínio personalizado: um domínio por usuário."""
+
+    __tablename__ = "interesses_dominio"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dominio = Column(String, nullable=False)
+    criado_em = Column(DateTime(timezone=True), server_default=func.now())
+
 class Click(Base):
     __tablename__ = "clicks"
 

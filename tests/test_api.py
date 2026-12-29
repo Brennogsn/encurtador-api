@@ -457,3 +457,21 @@ def test_link_inexistente_mostra_pagina_no_navegador():
 def test_nome_so_com_espacos_e_recusado():
     dados = {"nome": "   ", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
     assert client.post("/auth/registrar", json=dados).status_code == 422
+
+
+def test_lista_de_espera_de_dominio():
+    headers, _ = criar_usuario_e_logar()
+    rota = "/dominios/interesse"
+    assert client.get(rota).status_code == 401
+    assert client.get(rota, headers=headers).json() == {"dominio": None}
+    for dominio in ("Link.Loja.com.br", "outro.com"):
+        resposta = client.put(rota, json={"dominio": dominio}, headers=headers)
+        assert resposta.json() == {"dominio": dominio.lower()}
+    assert client.get(rota, headers=headers).json() == {"dominio": "outro.com"}
+
+    for invalido in ("loja", "https://loja.com", "loja .com", "-a.com", ""):
+        assert client.put(rota, json={"dominio": invalido}, headers=headers).status_code == 422
+
+    assert client.delete(rota, headers=headers).json() == {"dominio": None}
+    client.put(rota, json={"dominio": "loja.com"}, headers=headers)
+    assert client.delete("/auth/me", headers=headers).status_code == 200
