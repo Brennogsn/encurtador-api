@@ -1,15 +1,36 @@
 from datetime import date, datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    HttpUrl,
+    StringConstraints,
+)
+
+
+def exigir_dominio(url: HttpUrl) -> HttpUrl:
+    if "." not in (url.host or "").strip("."):
+        raise ValueError("a URL precisa de um domínio completo, como exemplo.com")
+    return url
 
 
 class LinkCreate(BaseModel):
-    url_original: HttpUrl
+    url_original: Annotated[HttpUrl, AfterValidator(exigir_dominio)]
 
 class LinkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     codigo_curto: str
     url_original: str
+
+class LinkTesteResponse(LinkResponse):
+    token: str
+
+class ResgatarLink(BaseModel):
+    token: str
 
 class StatsResponse(BaseModel):
     codigo_curto: str
@@ -18,7 +39,7 @@ class StatsResponse(BaseModel):
     criado_em: datetime
 
 class UsuarioRegistrar(BaseModel):
-    nome: str = Field(min_length=1)
+    nome: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     email: EmailStr
     senha: str = Field(min_length=8)
 

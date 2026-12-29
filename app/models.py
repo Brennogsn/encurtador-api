@@ -29,10 +29,20 @@ class Link(Base):
     url_original = Column(String, nullable=False)
     codigo_curto = Column(String, unique=True, index=True, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Nulo enquanto o link é um teste de visitante, ainda sem conta
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     dono = relationship("User", back_populates="links")
     cliques = relationship("Click", back_populates="link", cascade="all, delete-orphan")
+
+class TesteVisitante(Base):
+    """Registra os testes sem conta para limitar abusos. O IP nunca é salvo, só um hash."""
+
+    __tablename__ = "testes_visitante"
+
+    id = Column(Integer, primary_key=True)
+    ip_hash = Column(String, index=True, nullable=False)
+    criado_em = Column(DateTime(timezone=True), server_default=func.now())
 
 class Click(Base):
     __tablename__ = "clicks"

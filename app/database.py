@@ -1,7 +1,7 @@
 import os
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 load_dotenv()
@@ -27,10 +27,24 @@ engine = create_engine(
     pool_pre_ping=True,
     pool_recycle=240,
     # Prepared statements não funcionam bem atrás de um pooler (PgBouncer).
+    # Mantém e-mails e hashes de senha fora das mensagens de erro.
+    hide_parameters=True,
     connect_args={"prepare_threshold": None},
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+
+def preparar_banco():
+    """Cria as tabelas que faltam e ajusta bancos criados por versões anteriores."""
+    with engine.begin() as conexao:
+        # Várias instâncias podem subir juntas: a trava faz uma preparar e as outras esperarem.
+        conexao.execute(text("SET LOCAL lock_timeout = '10s'"))
+        conexao.execute(text("SELECT pg_advisory_xact_lock(727274)"))
+        Base.metadata.create_all(bind=conexao)
+        colunas = {coluna["name"]: coluna for coluna in inspect(conexao).get_columns("links")}
+        if not colunas["user_id"]["nullable"]:
+            conexao.execute(text("ALTER TABLE links ALTER COLUMN user_id DROP NOT NULL"))
 
 
 def get_db():

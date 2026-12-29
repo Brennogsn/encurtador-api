@@ -4,10 +4,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
-from app.database import Base, engine
+from app.database import preparar_banco
 from app.routes import router
 
-Base.metadata.create_all(bind=engine)
+preparar_banco()
 
 # Origens extras (domínio próprio, por exemplo), separadas por vírgula.
 ORIGENS_EXTRAS = [

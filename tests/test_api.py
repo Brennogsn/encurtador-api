@@ -1,11 +1,12 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import auth, routes
-from app.database import SessionLocal, normalizar_url
+from app.database import SessionLocal, normalizar_url, preparar_banco
 from app.main import app
 from app.models import Click, Link
 
@@ -346,3 +347,113 @@ def test_chave_jwt_gerada_e_reaproveitada(monkeypatch):
     assert len(primeira) == 64
     assert auth.obter_chave_jwt() == primeira
     auth.obter_chave_jwt.cache_clear()
+
+
+def test_editar_link_mantem_codigo_e_cliques():
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    client.get(f"/{codigo}", follow_redirects=False)
+
+    novo = {"url_original": "https://novo-destino.com/pagina"}
+    assert client.patch(f"/links/{codigo}", json=novo, headers=headers).status_code == 200
+    resposta = client.get(f"/{codigo}", follow_redirects=False)
+    assert resposta.headers["location"] == novo["url_original"]
+    assert client.get("/links", headers=headers).json()[0]["total_clicks"] == 2
+
+
+def test_editar_link_rejeita_outro_usuario_e_url_invalida():
+    dono, _ = criar_usuario_e_logar()
+    outro, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(dono)
+    novo = {"url_original": "https://malicioso.com"}
+    assert client.patch(f"/links/{codigo}", json=novo).status_code == 401
+    assert client.patch(f"/links/{codigo}", json=novo, headers=outro).status_code == 404
+    invalida = {"url_original": "nao-e-url"}
+    assert client.patch(f"/links/{codigo}", json=invalida, headers=dono).status_code == 422
+
+
+# ---------- Teste sem conta ----------
+
+def criar_teste(ip):
+    return client.post(
+        "/shorten/teste", json={"url_original": "https://exemplo.com"}, headers={"X-Real-IP": ip}
+    )
+
+
+def test_link_de_teste_funciona_e_e_resgatado_uma_vez():
+    teste = criar_teste(uuid.uuid4().hex).json()
+    redirecionar = client.get(f"/{teste['codigo_curto']}", follow_redirects=False)
+    assert redirecionar.status_code == 307
+
+    headers, _ = criar_usuario_e_logar()
+    corpo = {"token": teste["token"]}
+    assert client.post("/links/resgatar", json=corpo).status_code == 401
+    assert client.post("/links/resgatar", json=corpo, headers=headers).status_code == 200
+    link = client.get("/links", headers=headers).json()[0]
+    assert (link["codigo_curto"], link["total_clicks"]) == (teste["codigo_curto"], 1)
+
+    outro, _ = criar_usuario_e_logar()
+    assert client.post("/links/resgatar", json=corpo, headers=outro).status_code == 404
+    falso = {"token": "invalido"}
+    assert client.post("/links/resgatar", json=falso, headers=outro).status_code == 404
+
+
+def test_link_de_teste_tem_limite_por_ip():
+    ip = uuid.uuid4().hex
+    respostas = [criar_teste(ip).status_code for _ in range(routes.TESTES_POR_DIA + 1)]
+    assert respostas == [200] * routes.TESTES_POR_DIA + [429]
+    assert criar_teste(uuid.uuid4().hex).status_code == 200
+
+
+def test_token_de_link_nao_serve_para_login():
+    token = criar_teste(uuid.uuid4().hex).json()["token"]
+    resposta = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert resposta.status_code == 401
+
+
+def em_paralelo(funcao, vezes):
+    with ThreadPoolExecutor(vezes) as executor:
+        return [f.result() for f in [executor.submit(funcao) for _ in range(vezes)]]
+
+
+def test_limite_de_teste_resiste_a_pedidos_simultaneos():
+    ip = uuid.uuid4().hex
+    status = em_paralelo(lambda: criar_teste(ip).status_code, 12)
+    assert status.count(200) == routes.TESTES_POR_DIA
+
+
+def test_cadastros_simultaneos_com_o_mesmo_email():
+    dados = {"nome": "X", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
+    status = em_paralelo(lambda: client.post("/auth/registrar", json=dados).status_code, 6)
+    assert sorted(status) == [200, 400, 400, 400, 400, 400]
+
+
+def test_instancias_simultaneas_preparam_o_banco():
+    em_paralelo(preparar_banco, 5)
+
+
+@pytest.mark.parametrize(
+    "url, status",
+    [
+        ("https://asdf", 422),
+        ("https://lklab.vercel.app/abcde", 400),
+        ("https://linklab-frontend.vercel.app", 200),
+    ],
+)
+def test_destinos_recusados(url, status):
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    corpo = {"url_original": url}
+    assert client.post("/shorten", json=corpo, headers=headers).status_code == status
+    assert client.patch(f"/links/{codigo}", json=corpo, headers=headers).status_code == status
+
+
+def test_link_inexistente_mostra_pagina_no_navegador():
+    resposta = client.get("/zzzzzzz", headers={"Accept": "text/html,*/*"})
+    assert resposta.status_code == 404
+    assert "Link não encontrado" in resposta.text and "<html" in resposta.text
+
+
+def test_nome_so_com_espacos_e_recusado():
+    dados = {"nome": "   ", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
+    assert client.post("/auth/registrar", json=dados).status_code == 422

@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -58,6 +60,22 @@ def criar_access_token(dados: dict, expires_delta: Optional[timedelta] = None) -
     )
     to_encode.update({"exp": expira})
     return jwt.encode(to_encode, obter_chave_jwt(), algorithm=ALGORITHM)
+
+
+def criar_token_link(link_id: int) -> str:
+    """Prova de que o visitante criou o link. Não tem `sub`, então não serve para login."""
+    return criar_access_token({"link_teste": link_id}, timedelta(days=30))
+
+
+def ler_token_link(token: str) -> int | None:
+    try:
+        return jwt.decode(token, obter_chave_jwt(), algorithms=[ALGORITHM]).get("link_teste")
+    except jwt.PyJWTError:
+        return None
+
+
+def hash_ip(ip: str) -> str:
+    return hmac.new(obter_chave_jwt().encode(), ip.encode(), hashlib.sha256).hexdigest()
 
 
 def get_current_user(

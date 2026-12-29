@@ -11,8 +11,8 @@ construída com FastAPI e Postgres.
 - Mostra estatísticas de cliques de um link (`/stats/{codigo}`)
 - Autenticação de usuários com JWT (`/auth/registrar`, `/auth/login`, `/auth/me`)
 
-Cada link pertence a um usuário — não é mais possível criar ou listar links sem
-estar autenticado.
+Cada link pertence a um usuário. A exceção é o link de teste, criado sem conta e com limite
+por IP, que passa para a conta quando o visitante se cadastra.
 
 ## Stack
 
@@ -106,7 +106,7 @@ domínio próprio, inclua-o em `CORS_ORIGINS`.
 app/
   main.py       # instancia o FastAPI, CORS e inclui as rotas
   database.py   # conexão com o Postgres (SQLAlchemy)
-  models.py     # modelos de tabela: User, Link, Click
+  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, Configuracao
   schemas.py    # schemas Pydantic (validação de entrada/saída)
   routes.py     # todas as rotas da API
   auth.py       # hash de senha, criação/validação de JWT
@@ -121,8 +121,11 @@ tests/
 | POST   | `/auth/registrar`  | não          | Cria uma conta                      |
 | POST   | `/auth/login`      | não          | Retorna um token JWT                |
 | GET    | `/auth/me`         | sim          | Dados do usuário logado             |
-| POST   | `/shorten`         | sim          | Encurta uma URL (vira dona do link) |
+| POST   | `/shorten`         | sim          | Encurta uma URL (o link fica na sua conta) |
+| POST   | `/shorten/teste`   | não          | Link de teste sem conta (limite por IP) |
+| POST   | `/links/resgatar`  | sim          | Leva o link de teste para a conta   |
 | GET    | `/links`           | sim          | Lista os links do usuário logado    |
+| PATCH  | `/links/{codigo}`  | sim          | Troca o destino de um link          |
 | GET    | `/dashboard/resumo` | sim         | Totais, últimos 7 dias, dispositivos e top links |
 | GET    | `/estatisticas/evolucao` | sim    | Cliques por `dia`, `semana` ou `mes` |
 | PUT    | `/auth/senha`      | sim          | Altera a senha                      |
