@@ -44,7 +44,7 @@ CARACTERES = string.ascii_letters + string.digits
 TENTATIVAS_CODIGO = 5
 
 
-def gerar_codigo(tamanho=6):
+def gerar_codigo(tamanho=5):
     return "".join(secrets.choice(CARACTERES) for _ in range(tamanho))
 
 
