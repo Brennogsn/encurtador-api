@@ -21,7 +21,7 @@ estar autenticado.
 - **Postgres** — banco de dados
 - **psycopg (v3)** — driver de conexão com o Postgres
 - **Passlib (bcrypt)** — hash de senha
-- **python-jose** — geração e validação de JWT
+- **PyJWT** — geração e validação de JWT
 
 ## Rodando localmente
 
@@ -46,7 +46,7 @@ sudo apt install python3.13 python3.13-venv -y
 ```bash
 python3.13 -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 ### 2. Subir o banco de dados
@@ -87,16 +87,32 @@ Com o Postgres do passo 2 rodando:
 pytest
 ```
 
+## Publicando na Vercel (grátis)
+
+1. Em [vercel.com/new](https://vercel.com/new), importe este repositório. A Vercel
+   detecta o FastAPI em `app/main.py` sozinha.
+2. No projeto, em **Storage**, crie um banco **Neon Postgres** (plano Free) e
+   conecte ao projeto. Isso preenche a variável `DATABASE_URL`.
+3. Em **Settings → Environment Variables**, crie `JWT_SECRET_KEY` com um valor
+   aleatório (`openssl rand -hex 32`).
+4. Faça um **Redeploy** e abra a URL do projeto: deve aparecer a documentação da API.
+
+As tabelas são criadas automaticamente na primeira execução. Se o frontend usar um
+domínio próprio, inclua-o em `CORS_ORIGINS`.
+
 ## Estrutura do projeto
+
+```
 app/
-main.py       # instancia o FastAPI, CORS e inclui as rotas
-database.py   # conexão com o Postgres (SQLAlchemy)
-models.py     # modelos de tabela: User, Link, Click
-schemas.py    # schemas Pydantic (validação de entrada/saída)
-routes.py     # todas as rotas da API
-auth.py       # hash de senha, criação/validação de JWT
+  main.py       # instancia o FastAPI, CORS e inclui as rotas
+  database.py   # conexão com o Postgres (SQLAlchemy)
+  models.py     # modelos de tabela: User, Link, Click
+  schemas.py    # schemas Pydantic (validação de entrada/saída)
+  routes.py     # todas as rotas da API
+  auth.py       # hash de senha, criação/validação de JWT
 tests/
-test_api.py   # testes automatizados (pytest)
+  test_api.py   # testes automatizados (pytest)
+```
 
 ## Endpoints principais
 
@@ -107,6 +123,10 @@ test_api.py   # testes automatizados (pytest)
 | GET    | `/auth/me`         | sim          | Dados do usuário logado             |
 | POST   | `/shorten`         | sim          | Encurta uma URL (vira dona do link) |
 | GET    | `/links`           | sim          | Lista os links do usuário logado    |
+| GET    | `/dashboard/resumo` | sim         | Totais, últimos 7 dias, dispositivos e top links |
+| GET    | `/estatisticas/evolucao` | sim    | Cliques por `dia`, `semana` ou `mes` |
+| PUT    | `/auth/senha`      | sim          | Altera a senha                      |
+| DELETE | `/auth/me`         | sim          | Exclui a conta e todos os dados     |
 | GET    | `/stats/{codigo}`  | não          | Estatísticas de um link             |
 | GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 

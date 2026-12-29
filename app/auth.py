@@ -2,10 +2,10 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import jwt
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
@@ -59,7 +59,7 @@ def get_current_user(
         user_id = payload.get("sub")
         if user_id is None:
             raise credenciais_invalidas
-    except JWTError:
+    except jwt.PyJWTError:
         raise credenciais_invalidas
 
     usuario = db.query(User).filter(User.id == int(user_id)).first()

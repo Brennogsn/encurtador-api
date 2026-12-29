@@ -1,23 +1,40 @@
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.database import engine, Base
+from fastapi.responses import RedirectResponse
+
+from app.database import Base, engine
 from app.routes import router
 
 Base.metadata.create_all(bind=engine)
 
+# Origens extras (domínio próprio, por exemplo), separadas por vírgula.
+ORIGENS_EXTRAS = [
+    origem.strip().rstrip("/")
+    for origem in os.getenv("CORS_ORIGINS", "").split(",")
+    if origem.strip()
+]
+
 app = FastAPI(
     title="Encurtador de Links API",
-    description="API para encurtar URLs, gerar QR Code e ver estatísticas de cliques",
+    description="API para encurtar URLs e ver estatísticas de cliques",
     version="1.0.0",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000", *ORIGENS_EXTRAS],
     allow_origin_regex=r"https://linklab-frontend.*\.vercel\.app",
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/", include_in_schema=False)
+def raiz():
+    return RedirectResponse(url="/docs")
+
 
 app.include_router(router)

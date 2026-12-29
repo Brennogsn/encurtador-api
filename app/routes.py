@@ -1,86 +1,114 @@
 import logging
-import random
+import os
+import secrets
 import string
-from datetime import date, datetime, time, timedelta, timezone
+from bisect import bisect_right
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from sqlalchemy import func, literal_column
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 from user_agents import parse as parse_user_agent
 
+from app.auth import criar_access_token, get_current_user, hash_senha, verificar_senha
 from app.database import get_db
-from app.models import Link, Click, User
+from app.models import Click, Link, User
 from app.schemas import (
-    LinkCreate,
-    LinkResponse,
-    StatsResponse,
-    UsuarioRegistrar,
-    UsuarioLogin,
-    UsuarioResponse,
-    Token,
-    DashboardResumo,
+    AlterarSenha,
     CliquesPorDia,
     CliquesPorDispositivo,
-    LinkRanking,
+    DashboardResumo,
     EvolucaoResponse,
+    LinkCreate,
+    LinkRanking,
+    LinkResponse,
     PontoEvolucao,
-    AlterarSenha,
+    StatsResponse,
+    Token,
+    UsuarioLogin,
+    UsuarioRegistrar,
+    UsuarioResponse,
 )
-from app.auth import hash_senha, verificar_senha, criar_access_token, get_current_user
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("encurtador")
 
 router = APIRouter()
 
-def gerar_codigo(tamanho=6):
-    caracteres = string.ascii_letters + string.digits
-    return "".join(random.choice(caracteres) for _ in range(tamanho))
+# Fuso usado para decidir em que "dia" um clique caiu.
+FUSO = ZoneInfo(os.getenv("APP_TIMEZONE", "America/Sao_Paulo"))
+CARACTERES = string.ascii_letters + string.digits
+TENTATIVAS_CODIGO = 5
 
-def detectar_dispositivo(user_agent_str: str) -> str:
+
+def gerar_codigo(tamanho=6):
+    return "".join(secrets.choice(CARACTERES) for _ in range(tamanho))
+
+
+def interpretar_user_agent(user_agent_str: str) -> tuple[str, bool]:
+    """Retorna (tipo de dispositivo, se é um robô)."""
     ua = parse_user_agent(user_agent_str or "")
     if ua.is_tablet:
-        return "tablet"
-    if ua.is_mobile:
-        return "mobile"
-    return "desktop"
+        dispositivo = "tablet"
+    elif ua.is_mobile:
+        dispositivo = "mobile"
+    else:
+        dispositivo = "desktop"
+    return dispositivo, ua.is_bot
 
-def limites_do_dia_utc(dia: date) -> tuple[datetime, datetime]:
-    """Retorna (início, fim) do dia em UTC, para comparar direto com timestamps salvos."""
-    inicio = datetime.combine(dia, time.min, tzinfo=timezone.utc)
-    fim = inicio + timedelta(days=1)
-    return inicio, fim
+
+def inicio_do_dia(dia: date) -> datetime:
+    return datetime.combine(dia, time.min, tzinfo=FUSO)
+
+
+def buscar_usuario_por_email(db: Session, email: str) -> User | None:
+    return db.query(User).filter(func.lower(User.email) == email.lower()).first()
+
+
+def cliques_por_data(db: Session, user_id: int, desde: date) -> dict[date, int]:
+    """Cliques do usuário agrupados por dia (no fuso da aplicação), a partir de `desde`."""
+    dia = func.date(func.timezone(literal_column(f"'{FUSO.key}'"), Click.timestamp))
+    linhas = (
+        db.query(dia, func.count(Click.id))
+        .join(Link, Click.link_id == Link.id)
+        .filter(Link.user_id == user_id, Click.timestamp >= inicio_do_dia(desde))
+        .group_by(dia)
+        .all()
+    )
+    return dict(linhas)
+
 
 # ---------- Autenticação ----------
 
 @router.post("/auth/registrar", response_model=UsuarioResponse)
 def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
-    existente = db.query(User).filter(User.email == dados.email).first()
-    if existente:
+    if buscar_usuario_por_email(db, dados.email):
         raise HTTPException(status_code=400, detail="E-mail já cadastrado")
 
     novo_usuario = User(
         nome=dados.nome,
-        email=dados.email,
+        email=dados.email.lower(),
         senha_hash=hash_senha(dados.senha),
     )
     db.add(novo_usuario)
     db.commit()
     db.refresh(novo_usuario)
 
-    logger.info(f"Usuário registrado: {novo_usuario.email}")
+    logger.info(f"Usuário registrado: {novo_usuario.id}")
     return novo_usuario
 
 @router.post("/auth/login", response_model=Token)
 def login(dados: UsuarioLogin, db: Session = Depends(get_db)):
-    usuario = db.query(User).filter(User.email == dados.email).first()
+    usuario = buscar_usuario_por_email(db, dados.email)
 
     if not usuario or not verificar_senha(dados.senha, usuario.senha_hash):
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos")
 
     token = criar_access_token({"sub": str(usuario.id)})
-    logger.info(f"Login realizado: {usuario.email}")
+    logger.info(f"Login realizado: {usuario.id}")
     return Token(access_token=token)
 
 @router.get("/auth/me", response_model=UsuarioResponse)
@@ -95,41 +123,46 @@ def criar_link(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    codigo = gerar_codigo()
-    novo_link = Link(
-        url_original=str(link.url_original),
-        codigo_curto=codigo,
-        user_id=usuario_atual.id,
-    )
+    # O código é aleatório: em caso de colisão com um existente, sorteia outro.
+    for _ in range(TENTATIVAS_CODIGO):
+        novo_link = Link(
+            url_original=str(link.url_original),
+            codigo_curto=gerar_codigo(),
+            user_id=usuario_atual.id,
+        )
+        db.add(novo_link)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            continue
+        logger.info(f"Link criado: {novo_link.codigo_curto} (usuário {usuario_atual.id})")
+        return novo_link
 
-    db.add(novo_link)
-    db.commit()
-    db.refresh(novo_link)
-
-    logger.info(f"Link criado: {codigo} -> {link.url_original} (usuário {usuario_atual.id})")
-    return novo_link
+    raise HTTPException(status_code=503, detail="Não foi possível gerar o link. Tente novamente.")
 
 @router.get("/links")
 def listar_links(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    links = (
-        db.query(Link)
+    linhas = (
+        db.query(Link, func.count(Click.id))
+        .outerjoin(Click, Click.link_id == Link.id)
         .filter(Link.user_id == usuario_atual.id)
+        .group_by(Link.id)
         .order_by(Link.criado_em.desc())
         .all()
     )
-    resultado = []
-    for link in links:
-        total = db.query(func.count(Click.id)).filter(Click.link_id == link.id).scalar()
-        resultado.append({
+    return [
+        {
             "codigo_curto": link.codigo_curto,
             "url_original": link.url_original,
             "criado_em": link.criado_em,
             "total_clicks": total,
-        })
-    return resultado
+        }
+        for link, total in linhas
+    ]
 
 # ---------- Dashboard ----------
 
@@ -138,70 +171,37 @@ def dashboard_resumo(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    link_ids = [
-        link.id
-        for link in db.query(Link).filter(Link.user_id == usuario_atual.id).all()
-    ]
-    total_links = len(link_ids)
+    user_id = usuario_atual.id
+    total_links = db.query(func.count(Link.id)).filter(Link.user_id == user_id).scalar()
 
-    hoje = datetime.now(timezone.utc).date()
+    # Sempre devolve os 7 dias, mesmo sem cliques, pra manter o contrato da API estável
+    hoje = datetime.now(FUSO).date()
+    primeiro_dia = hoje - timedelta(days=6)
+    por_data = cliques_por_data(db, user_id, primeiro_dia)
+    dias = [primeiro_dia + timedelta(days=i) for i in range(7)]
+    cliques_por_dia = [CliquesPorDia(dia=dia, cliques=por_data.get(dia, 0)) for dia in dias]
+    cliques_hoje = por_data.get(hoje, 0)
 
-    # Sempre gera os 7 dias (mesmo sem nenhum link ainda), pra manter o contrato da API estável
-    cliques_por_dia = []
-    for i in range(6, -1, -1):
-        dia = hoje - timedelta(days=i)
-        if link_ids:
-            inicio, fim = limites_do_dia_utc(dia)
-            qtd = (
-                db.query(func.count(Click.id))
-                .filter(Click.link_id.in_(link_ids))
-                .filter(Click.timestamp >= inicio, Click.timestamp < fim)
-                .scalar()
-            )
-        else:
-            qtd = 0
-        cliques_por_dia.append(CliquesPorDia(dia=dia, cliques=qtd))
-
-    if not link_ids:
-        return DashboardResumo(
-            total_links=0,
-            total_cliques=0,
-            cliques_hoje=0,
-            taxa_cliques=0.0,
-            cliques_por_dia=cliques_por_dia,
-            cliques_por_dispositivo=CliquesPorDispositivo(desktop=0, mobile=0, tablet=0),
-            top_links=[],
-        )
-
-    cliques_query = db.query(Click).filter(Click.link_id.in_(link_ids))
-    total_cliques = cliques_query.count()
-
-    inicio_hoje, fim_hoje = limites_do_dia_utc(hoje)
-    cliques_hoje = cliques_query.filter(
-        Click.timestamp >= inicio_hoje, Click.timestamp < fim_hoje
-    ).count()
-
+    por_dispositivo = dict(
+        db.query(Click.device_type, func.count(Click.id))
+        .join(Link, Click.link_id == Link.id)
+        .filter(Link.user_id == user_id)
+        .group_by(Click.device_type)
+        .all()
+    )
+    total_cliques = sum(por_dispositivo.values())
     taxa_cliques = round((cliques_hoje / total_cliques) * 100, 2) if total_cliques else 0.0
 
-    contagem_dispositivo = {"desktop": 0, "mobile": 0, "tablet": 0}
-    for tipo, in cliques_query.with_entities(Click.device_type).all():
-        if tipo in contagem_dispositivo:
-            contagem_dispositivo[tipo] += 1
-    dispositivo = CliquesPorDispositivo(**contagem_dispositivo)
-
+    total = func.count(Click.id)
     top = (
-        db.query(Link, func.count(Click.id).label("total"))
+        db.query(Link, total)
         .join(Click, Click.link_id == Link.id)
-        .filter(Link.id.in_(link_ids))
+        .filter(Link.user_id == user_id)
         .group_by(Link.id)
-        .order_by(func.count(Click.id).desc())
+        .order_by(total.desc())
         .limit(5)
         .all()
     )
-    top_links = [
-        LinkRanking(codigo_curto=link.codigo_curto, url_original=link.url_original, total_clicks=total)
-        for link, total in top
-    ]
 
     return DashboardResumo(
         total_links=total_links,
@@ -209,8 +209,19 @@ def dashboard_resumo(
         cliques_hoje=cliques_hoje,
         taxa_cliques=taxa_cliques,
         cliques_por_dia=cliques_por_dia,
-        cliques_por_dispositivo=dispositivo,
-        top_links=top_links,
+        cliques_por_dispositivo=CliquesPorDispositivo(
+            desktop=por_dispositivo.get("desktop", 0),
+            mobile=por_dispositivo.get("mobile", 0),
+            tablet=por_dispositivo.get("tablet", 0),
+        ),
+        top_links=[
+            LinkRanking(
+                codigo_curto=link.codigo_curto,
+                url_original=link.url_original,
+                total_clicks=quantidade,
+            )
+            for link, quantidade in top
+        ],
     )
 
 # ---------- Rotas públicas (estatísticas + redirect) ----------
@@ -239,15 +250,15 @@ def redirecionar(codigo: str, request: Request, db: Session = Depends(get_db)):
         logger.warning(f"Tentativa de acessar código inexistente: {codigo}")
         raise HTTPException(status_code=404, detail="Link não encontrado")
 
-    user_agent_str = request.headers.get("user-agent", "")
-    dispositivo = detectar_dispositivo(user_agent_str)
+    # Prévias de link (LinkedIn, WhatsApp...) também acessam a URL; não contam como clique.
+    dispositivo, robo = interpretar_user_agent(request.headers.get("user-agent", ""))
+    destino = link.url_original
+    if not robo:
+        db.add(Click(link_id=link.id, device_type=dispositivo))
+        db.commit()
 
-    novo_click = Click(link_id=link.id, device_type=dispositivo)
-    db.add(novo_click)
-    db.commit()
-
-    logger.info(f"Redirecionando: {codigo} -> {link.url_original} (dispositivo: {dispositivo})")
-    return RedirectResponse(url=link.url_original)
+    logger.info(f"Redirecionando: {codigo} (dispositivo: {dispositivo}, robô: {robo})")
+    return RedirectResponse(url=destino)
 
 # ---------- Estatísticas (evolução por período) ----------
 
@@ -260,48 +271,40 @@ def evolucao(
     if periodo not in ("dia", "semana", "mes"):
         raise HTTPException(status_code=400, detail="Período inválido. Use 'dia', 'semana' ou 'mes'.")
 
-    link_ids = [
-        link.id
-        for link in db.query(Link).filter(Link.user_id == usuario_atual.id).all()
-    ]
+    hoje = datetime.now(FUSO).date()
 
-    agora = datetime.now(timezone.utc)
-    pontos = []
-
-    if not link_ids:
-        if periodo == "dia":
-            qtd_pontos, dias_por_ponto, formato = 7, 1, "%d/%m"
-        elif periodo == "semana":
-            qtd_pontos, dias_por_ponto, formato = 8, 7, "sem %d/%m"
-        else:
-            qtd_pontos, dias_por_ponto, formato = 6, 30, "%m/%Y"
-
-        for i in range(qtd_pontos - 1, -1, -1):
-            referencia = agora - timedelta(days=i * dias_por_ponto)
-            pontos.append(PontoEvolucao(label=referencia.strftime(formato), cliques=0))
-        return EvolucaoResponse(periodo=periodo, total_cliques=0, pontos=pontos)
-
-    cliques_query = db.query(Click).filter(Click.link_id.in_(link_ids))
-    total_cliques = cliques_query.count()
-
+    # Início de cada período, do mais antigo ao atual (que ainda está em andamento)
     if periodo == "dia":
-        qtd_pontos, dias_por_ponto, formato = 7, 1, "%d/%m"
+        formato = "%d/%m"
+        inicios = [hoje - timedelta(days=i) for i in range(6, -1, -1)]
     elif periodo == "semana":
-        qtd_pontos, dias_por_ponto, formato = 8, 7, "sem %d/%m"
+        formato = "sem %d/%m"
+        segunda = hoje - timedelta(days=hoje.weekday())
+        inicios = [segunda - timedelta(weeks=i) for i in range(7, -1, -1)]
     else:
-        qtd_pontos, dias_por_ponto, formato = 6, 30, "%m/%Y"
+        formato = "%m/%Y"
+        mes_atual = hoje.year * 12 + hoje.month - 1
+        inicios = [date(m // 12, m % 12 + 1, 1) for m in range(mes_atual - 5, mes_atual + 1)]
 
-    for i in range(qtd_pontos - 1, -1, -1):
-        fim_ref = agora - timedelta(days=i * dias_por_ponto)
-        inicio_ref = fim_ref - timedelta(days=dias_por_ponto)
-        qtd = (
-            cliques_query
-            .filter(Click.timestamp >= inicio_ref, Click.timestamp < fim_ref)
-            .count()
-        )
-        pontos.append(PontoEvolucao(label=fim_ref.strftime(formato), cliques=qtd))
+    contagem = [0] * len(inicios)
+    for dia, quantidade in cliques_por_data(db, usuario_atual.id, inicios[0]).items():
+        contagem[bisect_right(inicios, dia) - 1] += quantidade
 
-    return EvolucaoResponse(periodo=periodo, total_cliques=total_cliques, pontos=pontos)
+    total_cliques = (
+        db.query(func.count(Click.id))
+        .join(Link, Click.link_id == Link.id)
+        .filter(Link.user_id == usuario_atual.id)
+        .scalar()
+    )
+
+    return EvolucaoResponse(
+        periodo=periodo,
+        total_cliques=total_cliques,
+        pontos=[
+            PontoEvolucao(label=inicio.strftime(formato), cliques=quantidade)
+            for inicio, quantidade in zip(inicios, contagem)
+        ],
+    )
 
 # ---------- Conta (senha e exclusão) ----------
 
@@ -312,12 +315,12 @@ def alterar_senha(
     usuario_atual: User = Depends(get_current_user),
 ):
     if not verificar_senha(dados.senha_atual, usuario_atual.senha_hash):
-        raise HTTPException(status_code=401, detail="Senha atual incorreta")
+        raise HTTPException(status_code=400, detail="Senha atual incorreta")
 
     usuario_atual.senha_hash = hash_senha(dados.nova_senha)
     db.commit()
 
-    logger.info(f"Senha alterada: {usuario_atual.email}")
+    logger.info(f"Senha alterada: {usuario_atual.id}")
     return {"detail": "Senha alterada com sucesso"}
 
 @router.delete("/auth/me")
@@ -325,9 +328,9 @@ def excluir_conta(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    email = usuario_atual.email
+    user_id = usuario_atual.id
     db.delete(usuario_atual)
     db.commit()
 
-    logger.info(f"Conta excluída: {email}")
+    logger.info(f"Conta excluída: {user_id}")
     return {"detail": "Conta excluída com sucesso"}

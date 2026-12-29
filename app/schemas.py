@@ -1,5 +1,7 @@
-from pydantic import BaseModel, HttpUrl, EmailStr, ConfigDict, Field
 from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl
+
 
 class LinkCreate(BaseModel):
     url_original: HttpUrl

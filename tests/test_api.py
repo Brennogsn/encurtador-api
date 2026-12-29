@@ -1,7 +1,12 @@
 import uuid
+from datetime import datetime, time, timedelta
 
-from fastapi.testclient import TestClient
+import pytest
+from app import routes
+from app.database import SessionLocal, normalizar_url
 from app.main import app
+from app.models import Click, Link
+from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
@@ -218,3 +223,115 @@ def test_resumo_isola_dados_entre_usuarios():
 
     resumo_b = client.get("/dashboard/resumo", headers=headers_b)
     assert resumo_b.json()["total_links"] == 0
+
+
+# ---------- Regressões ----------
+
+UA_CELULAR = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+
+
+def criar_codigo(headers):
+    resposta = client.post(
+        "/shorten", json={"url_original": "https://exemplo.com"}, headers=headers
+    )
+    return resposta.json()["codigo_curto"]
+
+
+def registrar_clique_em(codigo, momento):
+    with SessionLocal() as db:
+        link = db.query(Link).filter(Link.codigo_curto == codigo).one()
+        db.add(Click(link_id=link.id, device_type="desktop", timestamp=momento))
+        db.commit()
+
+
+def test_normalizar_url_do_banco():
+    esperado = "postgresql+psycopg://u:s@host/db"
+    assert normalizar_url("postgres://u:s@host/db") == esperado
+    assert normalizar_url("postgresql://u:s@host/db") == esperado
+    assert normalizar_url(esperado) == esperado
+
+
+def test_login_ignora_maiusculas_no_email():
+    _, email = criar_usuario_e_logar()
+    credenciais = {"email": email.upper(), "senha": "senha12345"}
+    assert client.post("/auth/login", json=credenciais).status_code == 200
+    assert client.post("/auth/registrar", json={"nome": "X", **credenciais}).status_code == 400
+
+
+def test_colisao_de_codigo_sorteia_outro(monkeypatch):
+    headers, _ = criar_usuario_e_logar()
+    existente = criar_codigo(headers)
+    novo = f"n{uuid.uuid4().hex[:8]}"
+    codigos = iter([existente, novo])
+    monkeypatch.setattr(routes, "gerar_codigo", lambda: next(codigos))
+    assert criar_codigo(headers) == novo
+
+
+def test_robo_e_redirecionado_mas_nao_conta_clique():
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    resposta = client.get(
+        f"/{codigo}",
+        headers={"User-Agent": "LinkedInBot/1.0 (compatible; Mozilla/5.0; +http://www.linkedin.com)"},
+        follow_redirects=False,
+    )
+    assert resposta.status_code == 307
+    client.get(f"/{codigo}", headers={"User-Agent": UA_CELULAR}, follow_redirects=False)
+    resumo = client.get("/dashboard/resumo", headers=headers).json()
+    assert resumo["cliques_por_dispositivo"] == {"desktop": 0, "mobile": 1, "tablet": 0}
+
+
+def test_clique_a_noite_conta_no_dia_do_brasil():
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    ontem = datetime.now(routes.FUSO).date() - timedelta(days=1)
+    # 23h de ontem no Brasil já é "hoje" em UTC
+    registrar_clique_em(codigo, datetime.combine(ontem, time(23), tzinfo=routes.FUSO))
+
+    dias = client.get("/dashboard/resumo", headers=headers).json()["cliques_por_dia"]
+    assert dias[-1]["cliques"] == 0
+    assert dias[-2] == {"dia": ontem.isoformat(), "cliques": 1}
+
+
+@pytest.mark.parametrize("periodo, qtd", [("dia", 7), ("semana", 8), ("mes", 6)])
+def test_evolucao_soma_cliques_sem_repetir_periodos(periodo, qtd):
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    client.get(f"/{codigo}", follow_redirects=False)
+    registrar_clique_em(codigo, datetime.now(routes.FUSO) - timedelta(days=400))
+
+    dados = client.get(f"/estatisticas/evolucao?periodo={periodo}", headers=headers).json()
+    labels = [ponto["label"] for ponto in dados["pontos"]]
+    assert len(set(labels)) == qtd
+    assert dados["pontos"][-1]["cliques"] == 1
+    assert sum(ponto["cliques"] for ponto in dados["pontos"]) == 1
+    assert dados["total_cliques"] == 2
+
+
+def test_alterar_senha_e_excluir_conta():
+    headers, email = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+    client.get(f"/{codigo}", follow_redirects=False)
+
+    errada = {"senha_atual": "nao-e-essa", "nova_senha": "outrasenha1"}
+    assert client.put("/auth/senha", json=errada, headers=headers).status_code == 400
+    certa = {"senha_atual": "senha12345", "nova_senha": "outrasenha1"}
+    assert client.put("/auth/senha", json=certa, headers=headers).status_code == 200
+    login = client.post("/auth/login", json={"email": email, "senha": "outrasenha1"})
+    assert login.status_code == 200
+
+    assert client.delete("/auth/me", headers=headers).status_code == 200
+    assert client.get("/auth/me", headers=headers).status_code == 401
+    assert client.get(f"/{codigo}", follow_redirects=False).status_code == 404
+
+
+def test_cors_libera_frontend_da_vercel():
+    origem = "https://linklab-frontend.vercel.app"
+    resposta = client.get("/auth/me", headers={"Origin": origem})
+    assert resposta.headers["access-control-allow-origin"] == origem
+    assert "access-control-allow-origin" not in client.get(
+        "/auth/me", headers={"Origin": "https://outro-site.com"}
+    ).headers
