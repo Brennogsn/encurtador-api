@@ -4,19 +4,25 @@ import secrets
 import string
 from bisect import bisect_right
 from datetime import date, datetime, time, timedelta
+from urllib.parse import unquote
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import HttpUrl
 from sqlalchemy import func, literal_column, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from user_agents import parse as parse_user_agent
 
 from app.auth import (
     criar_access_token,
     criar_token_link,
+    eh_admin,
+    eh_email_admin,
+    get_admin,
     get_current_user,
     hash_ip,
     hash_senha,
@@ -24,9 +30,10 @@ from app.auth import (
     verificar_senha,
 )
 from app.database import get_db
-from app.models import Click, InteresseDominio, Link, TesteVisitante, User
+from app.models import Aparelho, Click, InteresseDominio, Link, TesteVisitante, User, Visita
 from app.schemas import (
     AlterarSenha,
+    AparelhoResponse,
     CliquesPorDia,
     CliquesPorDispositivo,
     DashboardResumo,
@@ -44,6 +51,9 @@ from app.schemas import (
     UsuarioLogin,
     UsuarioRegistrar,
     UsuarioResponse,
+    VisitaCreate,
+    VisitantesResponse,
+    VisitaResponse,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -83,6 +93,13 @@ CARACTERES = string.ascii_letters + string.digits
 RESERVADOS = {"links", "redoc"}  # rotas da API com o tamanho de um código
 TENTATIVAS_CODIGO = 5
 TESTES_POR_DIA = int(os.getenv("TESTES_POR_DIA", "5"))  # por IP, sem conta
+
+
+INTERVALO_VISITA = timedelta(minutes=30)  # abrir várias páginas seguidas é uma visita só
+GUARDAR_VISITAS = timedelta(days=90)
+MAX_APARELHOS_POR_DIA = 1000  # protege o banco grátis se alguém tentar encher a tabela
+APARELHOS_NA_LISTA = 100
+VISITAS_POR_APARELHO = 10
 
 
 def validar_destino(url: HttpUrl, request: Request) -> str:
@@ -135,7 +152,8 @@ def cliques_por_data(db: Session, user_id: int, desde: date) -> dict[date, int]:
 
 @router.post("/auth/registrar", response_model=UsuarioResponse)
 def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
-    if buscar_usuario_por_email(db, dados.email):
+    # O e-mail do admin fica reservado mesmo se a conta dele for excluída
+    if eh_email_admin(dados.email) or buscar_usuario_por_email(db, dados.email):
         raise HTTPException(status_code=400, detail="E-mail já cadastrado")
 
     novo_usuario = User(
@@ -167,7 +185,9 @@ def login(dados: UsuarioLogin, db: Session = Depends(get_db)):
 
 @router.get("/auth/me", response_model=UsuarioResponse)
 def me(usuario_atual: User = Depends(get_current_user)):
-    return usuario_atual
+    resposta = UsuarioResponse.model_validate(usuario_atual)
+    resposta.admin = eh_admin(usuario_atual)
+    return resposta
 
 # ---------- Links ----------
 
@@ -344,6 +364,113 @@ def dashboard_resumo(
                 total_clicks=quantidade,
             )
             for link, quantidade in top
+        ],
+    )
+
+# ---------- Visitantes do site ----------
+
+@router.post("/visitas", status_code=204)
+def registrar_visita(dados: VisitaCreate, request: Request, db: Session = Depends(get_db)):
+    """Chamada pelo site. Reconhece o aparelho pelo código aleatório salvo no navegador."""
+    user_agent = request.headers.get("user-agent", "")
+    tipo, robo = interpretar_user_agent(user_agent)
+    if robo:
+        return
+
+    agora = datetime.now(FUSO)
+    # with_for_update: duas abas abertas juntas não viram duas visitas
+    aparelho = db.get(Aparelho, dados.aparelho, with_for_update=True)
+    visita_nova = aparelho is None or agora - aparelho.ultima_visita >= INTERVALO_VISITA
+
+    if aparelho is None:
+        novos_hoje = (
+            db.query(func.count(Aparelho.id))
+            .filter(Aparelho.primeira_visita >= agora - timedelta(days=1))
+            .scalar()
+        )
+        if novos_hoje >= MAX_APARELHOS_POR_DIA:
+            raise HTTPException(status_code=429, detail="Limite diário de registros atingido.")
+
+        ua = parse_user_agent(user_agent)
+        modelo = dados.modelo or (ua.device.model if tipo != "desktop" else None)
+        criado = db.execute(
+            insert(Aparelho)
+            .values(
+                id=dados.aparelho,
+                tipo=tipo,
+                modelo=modelo if modelo != "K" else None,  # "K" é o Android escondendo o modelo
+                sistema=f"{ua.os.family} {ua.os.version_string}".strip()[:60],
+                navegador=ua.browser.family[:60],
+                primeira_visita=agora,
+                ultima_visita=agora,
+            )
+            .on_conflict_do_nothing()
+            .returning(Aparelho.id)
+        ).first()
+        visita_nova = criado is not None
+    else:
+        aparelho.ultima_visita = agora
+
+    if visita_nova:
+        # A Vercel descobre o lugar pelo IP e manda pronto; o IP em si não é salvo
+        cidade = request.headers.get("x-vercel-ip-city")
+        db.add(
+            Visita(
+                aparelho_id=dados.aparelho,
+                criado_em=agora,
+                pais=request.headers.get("x-vercel-ip-country"),
+                cidade=unquote(cidade)[:100] if cidade else None,
+            )
+        )
+        # Apaga o que passou do prazo prometido no aviso de privacidade
+        limite = agora - GUARDAR_VISITAS
+        db.query(Visita).filter(Visita.criado_em < limite).delete()
+        db.query(Aparelho).filter(Aparelho.ultima_visita < limite).delete()
+    db.commit()
+
+@router.delete("/visitas/{aparelho_id}", status_code=204)
+def apagar_visitas(aparelho_id: UUID, db: Session = Depends(get_db)):
+    """Quem não quer ser registrado apaga o próprio histórico; só o navegador dele sabe o código."""
+    db.query(Aparelho).filter(Aparelho.id == aparelho_id).delete()
+    db.commit()
+
+@router.get("/visitas", response_model=VisitantesResponse)
+def listar_visitantes(db: Session = Depends(get_db), _: User = Depends(get_admin)):
+    total = func.count(Visita.id)
+    contagem = (
+        select(Visita.aparelho_id, total.label("total")).group_by(Visita.aparelho_id).subquery()
+    )
+    total_aparelhos, voltaram = db.query(
+        func.count(), func.count().filter(contagem.c.total > 1)
+    ).select_from(contagem).one()
+
+    linhas = (
+        db.query(Aparelho, contagem.c.total)
+        .join(contagem, contagem.c.aparelho_id == Aparelho.id)
+        .options(selectinload(Aparelho.visitas))
+        .order_by(Aparelho.ultima_visita.desc())
+        .limit(APARELHOS_NA_LISTA)
+        .all()
+    )
+    return VisitantesResponse(
+        total_aparelhos=total_aparelhos,
+        voltaram=voltaram,
+        aparelhos=[
+            AparelhoResponse(
+                id=aparelho.id,
+                tipo=aparelho.tipo,
+                modelo=aparelho.modelo,
+                sistema=aparelho.sistema,
+                navegador=aparelho.navegador,
+                primeira_visita=aparelho.primeira_visita,
+                ultima_visita=aparelho.ultima_visita,
+                total_visitas=quantidade,
+                visitas=[
+                    VisitaResponse.model_validate(visita)
+                    for visita in aparelho.visitas[:VISITAS_POR_APARELHO]
+                ],
+            )
+            for aparelho, quantidade in linhas
         ],
     )
 
