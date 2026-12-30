@@ -108,7 +108,7 @@ app/
   database.py   # conexão com o Postgres (SQLAlchemy)
   models.py     # modelos de tabela: User, Link, Click, TesteVisitante, Tentativa, InteresseDominio, AcaoAdmin, Aparelho, Visita, Configuracao
   schemas.py    # schemas Pydantic (validação de entrada/saída)
-  routes.py     # todas as rotas da API
+  rotas/        # rotas separadas por assunto (contas, links, painel, visitas...)
   auth.py       # hash de senha, criação/validação de JWT
 tests/
   test_api.py   # testes automatizados (pytest)

@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
-from app import auth, routes
+from app import auth
 from app.database import SessionLocal, engine, normalizar_url, preparar_banco
 from app.main import app
 from app.models import AcaoAdmin, Aparelho, Click, Link, Tentativa
+from app.rotas import comum, contas, links, publico, visitantes
 
 client = TestClient(app)
 
@@ -291,7 +292,7 @@ def test_colisao_de_codigo_sorteia_outro(monkeypatch):
     existente = criar_codigo(headers)
     novo = f"n{uuid.uuid4().hex[:8]}"
     codigos = iter([existente, novo])
-    monkeypatch.setattr(routes, "gerar_codigo", lambda: next(codigos))
+    monkeypatch.setattr(links, "gerar_codigo", lambda: next(codigos))
     assert criar_codigo(headers) == novo
 
 
@@ -312,9 +313,9 @@ def test_robo_e_redirecionado_mas_nao_conta_clique():
 def test_clique_a_noite_conta_no_dia_do_brasil():
     headers, _ = criar_usuario_e_logar()
     codigo = criar_codigo(headers)
-    ontem = datetime.now(routes.FUSO).date() - timedelta(days=1)
+    ontem = datetime.now(comum.FUSO).date() - timedelta(days=1)
     # 23h de ontem no Brasil já é "hoje" em UTC
-    registrar_clique_em(codigo, datetime.combine(ontem, time(23), tzinfo=routes.FUSO))
+    registrar_clique_em(codigo, datetime.combine(ontem, time(23), tzinfo=comum.FUSO))
 
     dias = client.get("/dashboard/resumo", headers=headers).json()["cliques_por_dia"]
     assert dias[-1]["cliques"] == 0
@@ -326,7 +327,7 @@ def test_evolucao_soma_cliques_sem_repetir_periodos(periodo, qtd):
     headers, _ = criar_usuario_e_logar()
     codigo = criar_codigo(headers)
     client.get(f"/{codigo}", follow_redirects=False)
-    registrar_clique_em(codigo, datetime.now(routes.FUSO) - timedelta(days=400))
+    registrar_clique_em(codigo, datetime.now(comum.FUSO) - timedelta(days=400))
 
     dados = client.get(f"/estatisticas/evolucao?periodo={periodo}", headers=headers).json()
     labels = [ponto["label"] for ponto in dados["pontos"]]
@@ -429,8 +430,8 @@ def test_link_de_teste_funciona_e_e_resgatado_uma_vez():
 
 def test_link_de_teste_tem_limite_por_ip():
     ip = uuid.uuid4().hex
-    respostas = [criar_teste(ip).status_code for _ in range(routes.TESTES_POR_DIA + 1)]
-    assert respostas == [200] * routes.TESTES_POR_DIA + [429]
+    respostas = [criar_teste(ip).status_code for _ in range(links.TESTES_POR_DIA + 1)]
+    assert respostas == [200] * links.TESTES_POR_DIA + [429]
     assert criar_teste(uuid.uuid4().hex).status_code == 200
 
 
@@ -448,7 +449,7 @@ def em_paralelo(funcao, vezes):
 def test_limite_de_teste_resiste_a_pedidos_simultaneos():
     ip = uuid.uuid4().hex
     status = em_paralelo(lambda: criar_teste(ip).status_code, 12)
-    assert status.count(200) == routes.TESTES_POR_DIA
+    assert status.count(200) == links.TESTES_POR_DIA
 
 
 def test_cadastros_simultaneos_com_o_mesmo_email():
@@ -611,7 +612,7 @@ def test_visitas_antigas_sao_apagadas(admin):
 
 
 def test_limite_diario_de_aparelhos_novos(monkeypatch):
-    monkeypatch.setattr(routes, "MAX_APARELHOS_POR_DIA", 0)
+    monkeypatch.setattr(visitantes, "MAX_APARELHOS_POR_DIA", 0)
     assert visitar(str(uuid.uuid4())).status_code == 429
 
 
@@ -840,7 +841,7 @@ def test_banco_antigo_ganha_as_colunas_novas():
 def test_historico_antigo_e_apagado(admin):
     antiga = f"antiga {uuid.uuid4().hex}"
     with SessionLocal() as db:
-        db.add(AcaoAdmin(descricao=antiga, criado_em=datetime.now(routes.FUSO) - timedelta(days=91)))
+        db.add(AcaoAdmin(descricao=antiga, criado_em=datetime.now(comum.FUSO) - timedelta(days=91)))
         db.commit()
     _, email = criar_usuario_e_logar()
     rota = f"/admin/contas/{buscar_conta(admin, email)['id']}/sessoes"
@@ -851,7 +852,7 @@ def test_historico_antigo_e_apagado(admin):
 
 def test_login_bloqueia_depois_de_cinco_senhas_erradas():
     _, email = criar_usuario_e_logar()
-    for _ in range(routes.SENHAS_ERRADAS):
+    for _ in range(comum.SENHAS_ERRADAS):
         assert entrar(email, "errada123").status_code == 401
     assert entrar(email, "senha12345").status_code == 429
     # O dono, de outro lugar, continua entrando
@@ -860,7 +861,7 @@ def test_login_bloqueia_depois_de_cinco_senhas_erradas():
 
 def test_acertar_a_senha_nao_gasta_tentativa():
     _, email = criar_usuario_e_logar()
-    for _ in range(routes.SENHAS_ERRADAS * 2):
+    for _ in range(comum.SENHAS_ERRADAS * 2):
         assert entrar(email, "senha12345").status_code == 200
 
 
@@ -868,11 +869,11 @@ def test_limite_de_senha_resiste_a_pedidos_simultaneos():
     _, email = criar_usuario_e_logar()
     status = em_paralelo(lambda: entrar(email, "errada123").status_code, 12)
     assert sorted(set(status)) == [401, 429]
-    assert status.count(401) == routes.SENHAS_ERRADAS
+    assert status.count(401) == comum.SENHAS_ERRADAS
 
 
 def test_login_bloqueia_quem_tenta_muitas_contas():
-    for i in range(routes.SENHAS_ERRADAS_POR_IP):
+    for i in range(comum.SENHAS_ERRADAS_POR_IP):
         assert entrar(f"ninguem{i}@teste.com", "errada123").status_code == 401
     assert entrar("mais-um@teste.com", "errada123").status_code == 429
 
@@ -881,15 +882,15 @@ def test_limites_de_cadastro_links_e_cliques(monkeypatch):
     headers, _ = criar_usuario_e_logar()
     codigo = criar_codigo(headers)
 
-    monkeypatch.setattr(routes, "CADASTROS_POR_DIA", 1)
+    monkeypatch.setattr(contas, "CADASTROS_POR_DIA", 1)
     dados = {"nome": "x", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
     assert client.post("/auth/registrar", json=dados).status_code == 429
 
-    monkeypatch.setattr(routes, "LINKS_POR_DIA", 1)
+    monkeypatch.setattr(links, "LINKS_POR_DIA", 1)
     novo = client.post("/shorten", json={"url_original": "https://github.com"}, headers=headers)
     assert novo.status_code == 429
 
-    monkeypatch.setattr(routes, "MAX_CLIQUES_POR_DIA", 2)
+    monkeypatch.setattr(publico, "MAX_CLIQUES_POR_DIA", 2)
     for _ in range(3):
         assert client.get(f"/{codigo}", follow_redirects=False).status_code == 307
     assert client.get(f"/stats/{codigo}", headers=headers).json()["total_clicks"] == 2
