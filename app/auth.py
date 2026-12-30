@@ -65,6 +65,10 @@ def criar_access_token(dados: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, obter_chave_jwt(), algorithm=ALGORITHM)
 
 
+def criar_token_login(usuario: User) -> str:
+    return criar_access_token({"sub": str(usuario.id), "sessao": usuario.versao_sessao})
+
+
 def criar_token_link(link_id: int) -> str:
     """Prova de que o visitante criou o link. Não tem `sub`, então não serve para login."""
     return criar_access_token({"link_teste": link_id}, timedelta(days=30))
@@ -99,7 +103,12 @@ def get_current_user(
         raise credenciais_invalidas
 
     usuario = db.query(User).filter(User.id == int(user_id)).first()
-    if usuario is None:
+    # Tokens emitidos antes de existir "sessao" valem como versão 0
+    if (
+        usuario is None
+        or usuario.bloqueado_em
+        or payload.get("sessao", 0) != usuario.versao_sessao
+    ):
         raise credenciais_invalidas
 
     return usuario

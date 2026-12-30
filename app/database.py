@@ -35,6 +35,14 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+# O create_all só cria tabelas inteiras; colunas novas em tabelas antigas entram por aqui.
+COLUNAS_NOVAS = [
+    ("users", "bloqueado_em", "TIMESTAMPTZ"),
+    ("users", "versao_sessao", "INTEGER NOT NULL DEFAULT 0"),
+    ("links", "desativado_em", "TIMESTAMPTZ"),
+]
+
+
 def preparar_banco():
     """Cria as tabelas que faltam e ajusta bancos criados por versões anteriores."""
     with engine.begin() as conexao:
@@ -45,6 +53,9 @@ def preparar_banco():
         colunas = {coluna["name"]: coluna for coluna in inspect(conexao).get_columns("links")}
         if not colunas["user_id"]["nullable"]:
             conexao.execute(text("ALTER TABLE links ALTER COLUMN user_id DROP NOT NULL"))
+        for tabela, coluna, tipo in COLUNAS_NOVAS:
+            if coluna not in {c["name"] for c in inspect(conexao).get_columns(tabela)}:
+                conexao.execute(text(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}"))
 
 
 def get_db():
