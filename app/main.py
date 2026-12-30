@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.exc import DataError
 
 from app.database import preparar_banco
-from app.routes import router
+from app.rotas import router
 
 # As prévias da Vercel usam o mesmo banco do site no ar: só a versão publicada mexe nas tabelas.
 if os.getenv("VERCEL_ENV") != "preview":

@@ -26,9 +26,9 @@ engine = create_engine(
     # Bancos serverless derrubam conexões ociosas: testa antes de reutilizar.
     pool_pre_ping=True,
     pool_recycle=240,
-    # Prepared statements não funcionam bem atrás de um pooler (PgBouncer).
     # Mantém e-mails e hashes de senha fora das mensagens de erro.
     hide_parameters=True,
+    # Prepared statements não funcionam bem atrás de um pooler (PgBouncer).
     connect_args={"prepare_threshold": None},
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
