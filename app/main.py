@@ -1,8 +1,9 @@
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.exc import DataError
 
 from app.database import preparar_banco
 from app.routes import router
@@ -32,6 +33,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(DataError)
+def dados_que_o_banco_recusa(request: Request, erro: DataError):
+    """Número grande demais ou caractere nulo: o erro é de quem pediu, não do servidor."""
+    return JSONResponse({"detail": "Dados inválidos."}, status_code=400)
 
 
 @app.get("/", include_in_schema=False)

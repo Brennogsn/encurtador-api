@@ -19,6 +19,23 @@ def exigir_dominio(url: HttpUrl) -> HttpUrl:
     return url
 
 
+def exigir_senha_valida(senha: str) -> str:
+    if "\0" in senha:
+        raise ValueError("a senha tem um caractere inválido")
+    return senha
+
+
+def exigir_ate_72_bytes(senha: str) -> str:
+    if len(senha.encode()) > 72:  # o bcrypt ignora o que passa disso
+        raise ValueError("a senha pode ter no máximo 72 caracteres")
+    return senha
+
+
+# Senha digitada para conferir: aceita as longas, criadas antes do limite de 72
+SenhaDigitada = Annotated[str, Field(max_length=1024), AfterValidator(exigir_senha_valida)]
+SenhaNova = Annotated[SenhaDigitada, Field(min_length=8), AfterValidator(exigir_ate_72_bytes)]
+
+
 class LinkCreate(BaseModel):
     url_original: Annotated[HttpUrl, AfterValidator(exigir_dominio)]
 
@@ -54,13 +71,13 @@ class StatsResponse(BaseModel):
     criado_em: datetime
 
 class UsuarioRegistrar(BaseModel):
-    nome: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    nome: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     email: EmailStr
-    senha: str = Field(min_length=8)
+    senha: SenhaNova
 
 class UsuarioLogin(BaseModel):
     email: EmailStr
-    senha: str
+    senha: SenhaDigitada
 
 class UsuarioResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -83,7 +100,7 @@ class ContaBloqueio(BaseModel):
     bloqueada: bool
 
 class RedefinirSenha(BaseModel):
-    nova_senha: str = Field(min_length=8)
+    nova_senha: SenhaNova
 
 class LinkAdmin(BaseModel):
     codigo_curto: str
@@ -179,5 +196,8 @@ class VisitantesResponse(BaseModel):
     aparelhos: list[AparelhoResponse]
 
 class AlterarSenha(BaseModel):
-    senha_atual: str
-    nova_senha: str = Field(min_length=8)
+    senha_atual: SenhaDigitada
+    nova_senha: SenhaNova
+
+class ExcluirConta(BaseModel):
+    senha: SenhaDigitada

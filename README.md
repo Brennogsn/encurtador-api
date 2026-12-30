@@ -8,7 +8,7 @@ construída com FastAPI e Postgres.
 - Encurta uma URL longa em um código curto (`/shorten`)
 - Redireciona quem acessa o código curto para a URL original, registrando o clique (`/{codigo}`)
 - Lista os links do usuário logado (`/links`)
-- Mostra estatísticas de cliques de um link (`/stats/{codigo}`)
+- Mostra estatísticas de cliques de um link (`/stats/{codigo}`, só para o dono)
 - Autenticação de usuários com JWT (`/auth/registrar`, `/auth/login`, `/auth/me`)
 
 Cada link pertence a um usuário. A exceção é o link de teste, criado sem conta e com limite
@@ -106,7 +106,7 @@ domínio próprio, inclua-o em `CORS_ORIGINS`.
 app/
   main.py       # instancia o FastAPI, CORS e inclui as rotas
   database.py   # conexão com o Postgres (SQLAlchemy)
-  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, InteresseDominio, AcaoAdmin, Aparelho, Visita, Configuracao
+  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, Tentativa, InteresseDominio, AcaoAdmin, Aparelho, Visita, Configuracao
   schemas.py    # schemas Pydantic (validação de entrada/saída)
   routes.py     # todas as rotas da API
   auth.py       # hash de senha, criação/validação de JWT
@@ -140,7 +140,12 @@ tests/
 | DELETE | `/admin/contas/{id}/sessoes` | sim (`ADMIN_EMAIL`) | Encerra as sessões de uma conta |
 | GET, PATCH | `/admin/links` | sim (`ADMIN_EMAIL`) | Lista os links de todos; `PATCH /admin/links/{codigo}` desativa ou reativa |
 | GET    | `/admin/resumo`, `/admin/historico` | sim (`ADMIN_EMAIL`) | Números do site e ações do administrador |
-| GET    | `/stats/{codigo}`  | não          | Estatísticas de um link             |
+| GET    | `/stats/{codigo}`  | sim          | Estatísticas de um link seu         |
+
+## Limites contra abuso
+
+Senha errada: 5 vezes em 15 minutos por conta (30 somando todas), por IP. Cadastros: 20 por IP
+por dia. Links: 200 por conta por dia. Cliques contados: 10.000 por link por dia.
 | GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 
 Rotas protegidas exigem o header `Authorization: Bearer <token>`, obtido em
