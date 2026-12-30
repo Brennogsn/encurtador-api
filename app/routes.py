@@ -21,6 +21,7 @@ from app.auth import (
     criar_access_token,
     criar_token_link,
     eh_admin,
+    eh_email_admin,
     get_admin,
     get_current_user,
     hash_ip,
@@ -151,7 +152,8 @@ def cliques_por_data(db: Session, user_id: int, desde: date) -> dict[date, int]:
 
 @router.post("/auth/registrar", response_model=UsuarioResponse)
 def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
-    if buscar_usuario_por_email(db, dados.email):
+    # O e-mail do admin fica reservado mesmo se a conta dele for excluída
+    if eh_email_admin(dados.email) or buscar_usuario_por_email(db, dados.email):
         raise HTTPException(status_code=400, detail="E-mail já cadastrado")
 
     novo_usuario = User(

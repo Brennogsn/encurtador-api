@@ -105,8 +105,12 @@ def get_current_user(
     return usuario
 
 
+def eh_email_admin(email: str) -> bool:
+    return bool(ADMIN_EMAIL) and email.lower() == ADMIN_EMAIL
+
+
 def eh_admin(usuario: User) -> bool:
-    return bool(ADMIN_EMAIL) and usuario.email.lower() == ADMIN_EMAIL
+    return eh_email_admin(usuario.email)
 
 
 def get_admin(usuario: User = Depends(get_current_user)) -> User:

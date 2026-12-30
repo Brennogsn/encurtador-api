@@ -581,3 +581,10 @@ def test_limite_diario_de_aparelhos_novos(monkeypatch):
 
 def test_codigo_de_aparelho_invalido():
     assert visitar("123").status_code == 422
+
+
+def test_email_do_admin_fica_reservado(admin):
+    email = auth.ADMIN_EMAIL
+    assert client.delete("/auth/me", headers=admin).status_code == 200
+    dados = {"nome": "Outro", "email": email.upper(), "senha": "senha12345"}
+    assert client.post("/auth/registrar", json=dados).status_code == 400
