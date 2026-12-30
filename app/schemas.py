@@ -70,6 +70,13 @@ class UsuarioResponse(BaseModel):
     criado_em: datetime
     admin: bool = False
 
+class ContaAdmin(UsuarioResponse):
+    total_links: int
+
+class ContasResponse(BaseModel):
+    total: int
+    contas: list[ContaAdmin]
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
