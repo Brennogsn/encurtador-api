@@ -4,11 +4,12 @@ from datetime import datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect, text
 
 from app import auth, routes
-from app.database import SessionLocal, normalizar_url, preparar_banco
+from app.database import SessionLocal, engine, normalizar_url, preparar_banco
 from app.main import app
-from app.models import Aparelho, Click, Link
+from app.models import AcaoAdmin, Aparelho, Click, Link
 
 client = TestClient(app)
 
@@ -636,10 +637,12 @@ def test_admin_exclui_conta_com_links_e_cliques(admin):
     comum, email = criar_usuario_e_logar()
     link = client.post("/shorten", json={"url_original": "https://exemplo.com"}, headers=comum)
     codigo = link.json()["codigo_curto"]
-    client.get(f"/{codigo}", follow_redirects=False)
+    criar_codigo(comum)
+    for _ in range(3):
+        client.get(f"/{codigo}", follow_redirects=False)
     client.put("/dominios/interesse", json={"dominio": "loja.com"}, headers=comum)
     conta = buscar_conta(admin, email)
-    assert conta["total_links"] == 1
+    assert (conta["total_links"], conta["total_cliques"]) == (2, 3)
 
     rota = f"/admin/contas/{conta['id']}"
     assert client.delete(rota, headers=admin).status_code == 204
@@ -659,3 +662,160 @@ def test_conta_do_admin_nao_pode_ser_excluida(admin):
 def test_busca_de_contas_nao_trata_simbolos_como_curinga(admin):
     dados = client.get("/admin/contas", params={"busca": "%"}, headers=admin).json()
     assert dados == {"total": 0, "contas": []}
+
+
+ROTAS_ADMIN = [
+    ("GET", "/admin/links", None),
+    ("GET", "/admin/resumo", None),
+    ("GET", "/admin/historico", None),
+    ("PATCH", "/admin/links/{codigo}", {"ativo": False}),
+    ("PATCH", "/admin/contas/{id}", {"bloqueada": True}),
+    ("PUT", "/admin/contas/{id}/senha", {"nova_senha": "outra-senha-1"}),
+    ("DELETE", "/admin/contas/{id}/sessoes", None),
+]
+
+
+@pytest.mark.parametrize("metodo, rota, corpo", ROTAS_ADMIN)
+def test_conta_comum_nao_usa_as_permissoes_de_admin(admin, metodo, rota, corpo):
+    comum, email = criar_usuario_e_logar()
+    codigo = criar_codigo(comum)
+    rota = rota.format(codigo=codigo, id=buscar_conta(admin, email)["id"])
+    assert client.request(metodo, rota, json=corpo).status_code == 401
+    assert client.request(metodo, rota, json=corpo, headers=comum).status_code == 403
+    assert client.get("/auth/me", headers=comum).status_code == 200
+    assert client.get(f"/{codigo}", follow_redirects=False).status_code == 307
+
+
+def test_bloquear_e_desbloquear_conta(admin):
+    comum, email = criar_usuario_e_logar()
+    codigo = criar_codigo(comum)
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}"
+    login = {"email": email, "senha": "senha12345"}
+
+    assert client.patch(rota, json={"bloqueada": True}, headers=admin).status_code == 204
+    assert client.get("/auth/me", headers=comum).status_code == 401
+    assert client.post("/auth/login", json=login).status_code == 403
+    # Sem a senha certa, não conta para ninguém que a conta está bloqueada
+    assert client.post("/auth/login", json={**login, "senha": "errada123"}).status_code == 401
+    assert client.get(f"/{codigo}", follow_redirects=False).status_code == 307
+    assert buscar_conta(admin, email)["bloqueado_em"]
+
+    assert client.patch(rota, json={"bloqueada": False}, headers=admin).status_code == 204
+    assert client.post("/auth/login", json=login).status_code == 200
+    assert client.get("/auth/me", headers=comum).status_code == 401
+
+
+def test_redefinir_senha_derruba_as_sessoes(admin):
+    comum, email = criar_usuario_e_logar()
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}/senha"
+    assert client.put(rota, json={"nova_senha": "curta"}, headers=admin).status_code == 422
+    assert client.put(rota, json={"nova_senha": "outra-senha-1"}, headers=admin).status_code == 204
+    assert client.get("/auth/me", headers=comum).status_code == 401
+    login = {"email": email, "senha": "senha12345"}
+    assert client.post("/auth/login", json=login).status_code == 401
+    assert client.post("/auth/login", json={**login, "senha": "outra-senha-1"}).status_code == 200
+
+
+def test_encerrar_sessoes_mantem_a_senha(admin):
+    comum, email = criar_usuario_e_logar()
+    outra, _ = criar_usuario_e_logar()
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}/sessoes"
+    assert client.delete(rota, headers=admin).status_code == 204
+    assert client.get("/auth/me", headers=comum).status_code == 401
+    assert client.get("/auth/me", headers=outra).status_code == 200
+    novo = client.post("/auth/login", json={"email": email, "senha": "senha12345"}).json()
+    headers = {"Authorization": f"Bearer {novo['access_token']}"}
+    assert client.get("/auth/me", headers=headers).status_code == 200
+
+
+def test_login_feito_antes_da_atualizacao_continua_valendo(admin):
+    _, email = criar_usuario_e_logar()
+    antigo = auth.criar_access_token({"sub": str(buscar_conta(admin, email)["id"])})
+    headers = {"Authorization": f"Bearer {antigo}"}
+    assert client.get("/auth/me", headers=headers).status_code == 200
+
+
+def test_admin_nao_se_tranca_para_fora(admin):
+    rota = f"/admin/contas/{buscar_conta(admin, auth.ADMIN_EMAIL)['id']}"
+    respostas = [
+        client.patch(rota, json={"bloqueada": True}, headers=admin),
+        client.put(f"{rota}/senha", json={"nova_senha": "outra-senha-1"}, headers=admin),
+        client.delete(f"{rota}/sessoes", headers=admin),
+    ]
+    assert [r.status_code for r in respostas] == [400, 400, 400]
+    assert client.get("/auth/me", headers=admin).status_code == 200
+
+
+def test_desativar_e_reativar_link(admin):
+    comum, email = criar_usuario_e_logar()
+    codigo = criar_codigo(comum)
+    client.get(f"/{codigo}", follow_redirects=False)
+    rota = f"/admin/links/{codigo}"
+
+    def abrir(**kwargs):
+        return client.get(f"/{codigo}", follow_redirects=False, **kwargs)
+
+    assert client.patch(rota, json={"ativo": False}, headers=admin).status_code == 204
+    assert abrir().status_code == 410
+    pagina = abrir(headers={"accept": "text/html"})
+    assert pagina.status_code == 410 and "Link desativado" in pagina.text
+    # Trocar o destino não serve para reativar o link por conta própria
+    client.patch(f"/links/{codigo}", json={"url_original": "https://b.com"}, headers=comum)
+    assert abrir().status_code == 410
+
+    lista = client.get("/admin/links", params={"busca": email}, headers=admin).json()
+    assert lista["total"] == 1
+    link = lista["links"][0]
+    assert (link["dono_email"], link["ativo"], link["total_clicks"]) == (email, False, 1)
+
+    assert client.patch(rota, json={"ativo": True}, headers=admin).status_code == 204
+    assert abrir().status_code == 307
+    inexistente = client.patch("/admin/links/nao-existe", json={"ativo": False}, headers=admin)
+    assert inexistente.status_code == 404
+
+
+def test_resumo_do_admin(admin):
+    antes = client.get("/admin/resumo", headers=admin).json()
+    comum, email = criar_usuario_e_logar()
+    codigo = criar_codigo(comum)
+    client.get(f"/{codigo}", follow_redirects=False)
+    client.patch(f"/admin/links/{codigo}", json={"ativo": False}, headers=admin)
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}"
+    client.patch(rota, json={"bloqueada": True}, headers=admin)
+    depois = client.get("/admin/resumo", headers=admin).json()
+    assert {chave: depois[chave] - antes[chave] for chave in antes} == dict.fromkeys(antes, 1)
+
+
+def test_historico_registra_so_o_que_mudou(admin):
+    _, email = criar_usuario_e_logar()
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}"
+    for _ in range(2):  # a segunda vez não muda nada
+        client.patch(rota, json={"bloqueada": True}, headers=admin)
+    client.put(f"{rota}/senha", json={"nova_senha": "outra-senha-1"}, headers=admin)
+    client.delete(rota, headers=admin)
+    resposta = client.get("/admin/historico", headers=admin)
+    assert [a["descricao"] for a in resposta.json() if email in a["descricao"]] == [
+        f"Excluiu a conta {email}",
+        f"Redefiniu a senha de {email}",
+        f"Bloqueou a conta {email}",
+    ]
+    assert "outra-senha-1" not in resposta.text
+
+
+def test_banco_antigo_ganha_as_colunas_novas():
+    with engine.begin() as conexao:
+        conexao.execute(text("ALTER TABLE links DROP COLUMN desativado_em"))
+    preparar_banco()
+    assert "desativado_em" in {c["name"] for c in inspect(engine).get_columns("links")}
+
+
+def test_historico_antigo_e_apagado(admin):
+    antiga = f"antiga {uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        db.add(AcaoAdmin(descricao=antiga, criado_em=datetime.now(routes.FUSO) - timedelta(days=91)))
+        db.commit()
+    _, email = criar_usuario_e_logar()
+    rota = f"/admin/contas/{buscar_conta(admin, email)['id']}/sessoes"
+    client.delete(rota, headers=admin)
+    historico = client.get("/admin/historico", headers=admin).json()
+    assert antiga not in [acao["descricao"] for acao in historico]

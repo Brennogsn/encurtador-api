@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Uuid
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Uuid, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -19,6 +19,9 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     senha_hash = Column(String, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
+    bloqueado_em = Column(DateTime(timezone=True), nullable=True)
+    # Vai dentro do token de login: aumentar o número derruba todas as sessões da conta
+    versao_sessao = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
     links = relationship("Link", back_populates="dono", cascade="all, delete-orphan")
 
@@ -31,6 +34,7 @@ class Link(Base):
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
     # Nulo enquanto o link é um teste de visitante, ainda sem conta
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    desativado_em = Column(DateTime(timezone=True), nullable=True)
 
     dono = relationship("User", back_populates="links")
     cliques = relationship("Click", back_populates="link", cascade="all, delete-orphan")
@@ -51,6 +55,15 @@ class InteresseDominio(Base):
 
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     dominio = Column(String, nullable=False)
+    criado_em = Column(DateTime(timezone=True), server_default=func.now())
+
+class AcaoAdmin(Base):
+    """Histórico do administrador. Guarda o texto pronto, porque a conta ou o link podem sumir."""
+
+    __tablename__ = "acoes_admin"
+
+    id = Column(Integer, primary_key=True)
+    descricao = Column(String, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
 
 class Aparelho(Base):

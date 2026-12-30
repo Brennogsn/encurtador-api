@@ -72,10 +72,48 @@ class UsuarioResponse(BaseModel):
 
 class ContaAdmin(UsuarioResponse):
     total_links: int
+    total_cliques: int
+    bloqueado_em: datetime | None
 
 class ContasResponse(BaseModel):
     total: int
     contas: list[ContaAdmin]
+
+class ContaBloqueio(BaseModel):
+    bloqueada: bool
+
+class RedefinirSenha(BaseModel):
+    nova_senha: str = Field(min_length=8)
+
+class LinkAdmin(BaseModel):
+    codigo_curto: str
+    url_original: str
+    criado_em: datetime
+    total_clicks: int
+    dono_email: str | None  # vazio nos links de teste, feitos sem conta
+    ativo: bool
+
+class LinksAdminResponse(BaseModel):
+    total: int
+    links: list[LinkAdmin]
+
+class LinkAtivo(BaseModel):
+    ativo: bool
+
+class AcaoAdminResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    descricao: str
+    criado_em: datetime
+
+class ResumoAdmin(BaseModel):
+    contas: int
+    contas_novas_7_dias: int
+    contas_bloqueadas: int
+    links: int
+    links_desativados: int
+    cliques: int
+    cliques_hoje: int
 
 class Token(BaseModel):
     access_token: str

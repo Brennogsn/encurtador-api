@@ -106,7 +106,7 @@ domínio próprio, inclua-o em `CORS_ORIGINS`.
 app/
   main.py       # instancia o FastAPI, CORS e inclui as rotas
   database.py   # conexão com o Postgres (SQLAlchemy)
-  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, InteresseDominio, Aparelho, Visita, Configuracao
+  models.py     # modelos de tabela: User, Link, Click, TesteVisitante, InteresseDominio, AcaoAdmin, Aparelho, Visita, Configuracao
   schemas.py    # schemas Pydantic (validação de entrada/saída)
   routes.py     # todas as rotas da API
   auth.py       # hash de senha, criação/validação de JWT
@@ -135,7 +135,11 @@ tests/
 | DELETE | `/visitas/{id}`    | não          | Apaga o histórico de um aparelho    |
 | GET    | `/visitas`         | sim (`ADMIN_EMAIL`) | Lista os aparelhos que visitaram o site |
 | GET, POST | `/admin/contas` | sim (`ADMIN_EMAIL`) | Lista e cria contas |
-| DELETE | `/admin/contas/{id}` | sim (`ADMIN_EMAIL`) | Exclui uma conta e todos os dados dela |
+| PATCH, DELETE | `/admin/contas/{id}` | sim (`ADMIN_EMAIL`) | Bloqueia, desbloqueia ou exclui uma conta |
+| PUT    | `/admin/contas/{id}/senha` | sim (`ADMIN_EMAIL`) | Redefine a senha e encerra as sessões |
+| DELETE | `/admin/contas/{id}/sessoes` | sim (`ADMIN_EMAIL`) | Encerra as sessões de uma conta |
+| GET, PATCH | `/admin/links` | sim (`ADMIN_EMAIL`) | Lista os links de todos; `PATCH /admin/links/{codigo}` desativa ou reativa |
+| GET    | `/admin/resumo`, `/admin/historico` | sim (`ADMIN_EMAIL`) | Números do site e ações do administrador |
 | GET    | `/stats/{codigo}`  | não          | Estatísticas de um link             |
 | GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 
