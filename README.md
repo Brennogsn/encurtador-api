@@ -1,5 +1,7 @@
 # Encurtador API
 
+**No ar:** https://encurtador-api.vercel.app
+
 Backend do **LinkLab** — API de encurtamento de URLs com contagem de cliques,
 construída com FastAPI e Postgres.
 
@@ -141,12 +143,12 @@ tests/
 | GET, PATCH | `/admin/links` | sim (`ADMIN_EMAIL`) | Lista os links de todos; `PATCH /admin/links/{codigo}` desativa ou reativa |
 | GET    | `/admin/resumo`, `/admin/historico` | sim (`ADMIN_EMAIL`) | Números do site e ações do administrador |
 | GET    | `/stats/{codigo}`  | sim          | Estatísticas de um link seu         |
+| GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 
 ## Limites contra abuso
 
 Senha errada: 5 vezes em 15 minutos por conta (30 somando todas), por IP. Cadastros: 20 por IP
 por dia. Links: 200 por conta por dia. Cliques contados: 10.000 por link por dia.
-| GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 
 Rotas protegidas exigem o header `Authorization: Bearer <token>`, obtido em
 `/auth/login`.
