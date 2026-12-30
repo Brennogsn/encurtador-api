@@ -7,7 +7,9 @@ from fastapi.responses import RedirectResponse
 from app.database import preparar_banco
 from app.routes import router
 
-preparar_banco()
+# As prévias da Vercel usam o mesmo banco do site no ar: só a versão publicada mexe nas tabelas.
+if os.getenv("VERCEL_ENV") != "preview":
+    preparar_banco()
 
 # Origens extras (domínio próprio, por exemplo), separadas por vírgula.
 ORIGENS_EXTRAS = [

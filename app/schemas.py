@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -67,6 +68,7 @@ class UsuarioResponse(BaseModel):
     nome: str
     email: str
     criado_em: datetime
+    admin: bool = False
 
 class Token(BaseModel):
     access_token: str
@@ -103,6 +105,33 @@ class EvolucaoResponse(BaseModel):
     periodo: str
     total_cliques: int
     pontos: list[PontoEvolucao]
+
+class VisitaCreate(BaseModel):
+    aparelho: UUID
+    modelo: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None = None
+
+class VisitaResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    criado_em: datetime
+    pais: str | None
+    cidade: str | None
+
+class AparelhoResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    tipo: str
+    modelo: str | None
+    sistema: str
+    navegador: str
+    primeira_visita: datetime
+    ultima_visita: datetime
+    total_visitas: int
+    visitas: list[VisitaResponse]
+
+class VisitantesResponse(BaseModel):
+    total_aparelhos: int
+    voltaram: int
+    aparelhos: list[AparelhoResponse]
 
 class AlterarSenha(BaseModel):
     senha_atual: str

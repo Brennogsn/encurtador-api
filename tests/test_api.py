@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app import auth, routes
 from app.database import SessionLocal, normalizar_url, preparar_banco
 from app.main import app
-from app.models import Click, Link
+from app.models import Aparelho, Click, Link
 
 client = TestClient(app)
 
@@ -475,3 +475,109 @@ def test_lista_de_espera_de_dominio():
     assert client.delete(rota, headers=headers).json() == {"dominio": None}
     client.put(rota, json={"dominio": "loja.com"}, headers=headers)
     assert client.delete("/auth/me", headers=headers).status_code == 200
+
+
+# ---------- Visitantes do site ----------
+
+IPHONE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+)
+
+
+def visitar(aparelho, user_agent=IPHONE, **corpo):
+    return client.post(
+        "/visitas",
+        json={"aparelho": aparelho, **corpo},
+        headers={
+            "user-agent": user_agent,
+            "x-vercel-ip-country": "BR",
+            "x-vercel-ip-city": "S%C3%A3o%20Paulo",
+        },
+    )
+
+
+@pytest.fixture
+def admin(monkeypatch):
+    headers, email = criar_usuario_e_logar()
+    monkeypatch.setattr(auth, "ADMIN_EMAIL", email)
+    return headers
+
+
+def buscar_aparelho(admin, aparelho):
+    lista = client.get("/visitas", headers=admin).json()["aparelhos"]
+    return next((item for item in lista if item["id"] == aparelho), None)
+
+
+def voltar_no_tempo(aparelho, **intervalo):
+    with SessionLocal() as db:
+        registro = db.get(Aparelho, uuid.UUID(aparelho))
+        registro.ultima_visita -= timedelta(**intervalo)
+        for visita in registro.visitas:
+            visita.criado_em -= timedelta(**intervalo)
+        db.commit()
+
+
+def test_reconhece_o_aparelho_que_volta(admin):
+    aparelho = str(uuid.uuid4())
+    assert visitar(aparelho).status_code == 204
+    visitar(aparelho)  # logo em seguida: ainda é a mesma visita
+
+    dados = buscar_aparelho(admin, aparelho)
+    assert (dados["tipo"], dados["modelo"], dados["sistema"]) == ("mobile", "iPhone", "iOS 18.1")
+    assert dados["total_visitas"] == 1
+    assert (dados["visitas"][0]["pais"], dados["visitas"][0]["cidade"]) == ("BR", "São Paulo")
+
+    voltar_no_tempo(aparelho, hours=1)
+    visitar(aparelho)
+    assert buscar_aparelho(admin, aparelho)["total_visitas"] == 2
+
+
+def test_so_o_admin_ve_os_visitantes(admin, monkeypatch):
+    outro, _ = criar_usuario_e_logar()
+    assert client.get("/visitas").status_code == 401
+    assert client.get("/visitas", headers=outro).status_code == 403
+    assert client.get("/auth/me", headers=outro).json()["admin"] is False
+    assert client.get("/visitas", headers=admin).status_code == 200
+    assert client.get("/auth/me", headers=admin).json()["admin"] is True
+
+    monkeypatch.setattr(auth, "ADMIN_EMAIL", "")
+    assert client.get("/visitas", headers=admin).status_code == 403
+
+
+def test_robo_nao_conta_como_visitante(admin):
+    aparelho = str(uuid.uuid4())
+    visitar(aparelho, user_agent="Mozilla/5.0 (compatible; Googlebot/2.1)")
+    assert buscar_aparelho(admin, aparelho) is None
+
+
+def test_visitas_simultaneas_contam_uma_vez(admin):
+    aparelho = str(uuid.uuid4())
+    with ThreadPoolExecutor(5) as executor:
+        respostas = list(executor.map(lambda _: visitar(aparelho), range(5)))
+    assert {r.status_code for r in respostas} == {204}
+    assert buscar_aparelho(admin, aparelho)["total_visitas"] == 1
+
+
+def test_visitante_pode_apagar_o_historico(admin):
+    aparelho = str(uuid.uuid4())
+    visitar(aparelho)
+    assert client.delete(f"/visitas/{aparelho}").status_code == 204
+    assert buscar_aparelho(admin, aparelho) is None
+
+
+def test_visitas_antigas_sao_apagadas(admin):
+    antigo = str(uuid.uuid4())
+    visitar(antigo)
+    voltar_no_tempo(antigo, days=91)
+    visitar(str(uuid.uuid4()))
+    assert buscar_aparelho(admin, antigo) is None
+
+
+def test_limite_diario_de_aparelhos_novos(monkeypatch):
+    monkeypatch.setattr(routes, "MAX_APARELHOS_POR_DIA", 0)
+    assert visitar(str(uuid.uuid4())).status_code == 429
+
+
+def test_codigo_de_aparelho_invalido():
+    assert visitar("123").status_code == 422

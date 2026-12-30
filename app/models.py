@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Uuid
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -52,6 +52,39 @@ class InteresseDominio(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     dominio = Column(String, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
+
+class Aparelho(Base):
+    """Navegador que visitou o site, reconhecido por um código aleatório. O IP nunca é salvo."""
+
+    __tablename__ = "aparelhos"
+
+    id = Column(Uuid, primary_key=True)
+    tipo = Column(String, nullable=False)  # "desktop" | "mobile" | "tablet"
+    modelo = Column(String, nullable=True)  # ex: "iPhone"; no computador fica vazio
+    sistema = Column(String, nullable=False)
+    navegador = Column(String, nullable=False)
+    primeira_visita = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    ultima_visita = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+    visitas = relationship(
+        "Visita",
+        back_populates="aparelho",
+        order_by="Visita.criado_em.desc()",
+        passive_deletes=True,
+    )
+
+class Visita(Base):
+    __tablename__ = "visitas"
+
+    id = Column(Integer, primary_key=True)
+    aparelho_id = Column(
+        Uuid, ForeignKey("aparelhos.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    criado_em = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    pais = Column(String, nullable=True)
+    cidade = Column(String, nullable=True)
+
+    aparelho = relationship("Aparelho", back_populates="visitas")
 
 class Click(Base):
     __tablename__ = "clicks"
