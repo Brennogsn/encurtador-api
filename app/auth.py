@@ -56,6 +56,17 @@ def verificar_senha(senha_plana: str, senha_hash: str) -> bool:
     return pwd_context.verify(senha_plana, senha_hash)
 
 
+@lru_cache
+def hash_falso() -> str:
+    return hash_senha(secrets.token_hex(16))
+
+
+def conferir_login(usuario: User | None, senha: str) -> bool:
+    """Demora o mesmo com ou sem conta, para o tempo não revelar quais e-mails têm cadastro."""
+    senha_certa = verificar_senha(senha, usuario.senha_hash if usuario else hash_falso())
+    return usuario is not None and senha_certa
+
+
 def criar_access_token(dados: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = dados.copy()
     expira = datetime.now(timezone.utc) + (
@@ -81,8 +92,8 @@ def ler_token_link(token: str) -> int | None:
         return None
 
 
-def hash_ip(ip: str) -> str:
-    return hmac.new(obter_chave_jwt().encode(), ip.encode(), hashlib.sha256).hexdigest()
+def gerar_hash(texto: str) -> str:
+    return hmac.new(obter_chave_jwt().encode(), texto.encode(), hashlib.sha256).hexdigest()
 
 
 def get_current_user(

@@ -56,6 +56,10 @@ def preparar_banco():
         for tabela, coluna, tipo in COLUNAS_NOVAS:
             if coluna not in {c["name"] for c in inspect(conexao).get_columns(tabela)}:
                 conexao.execute(text(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}"))
+        # Deixa rápida a conta de cliques do dia, feita a cada clique
+        conexao.execute(
+            text('CREATE INDEX IF NOT EXISTS ix_clicks_link_dia ON clicks (link_id, "timestamp")')
+        )
 
 
 def get_db():

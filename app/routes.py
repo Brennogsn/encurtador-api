@@ -18,16 +18,16 @@ from sqlalchemy.orm import Session, selectinload
 from user_agents import parse as parse_user_agent
 
 from app.auth import (
+    conferir_login,
     criar_token_link,
     criar_token_login,
     eh_admin,
     eh_email_admin,
     get_admin,
     get_current_user,
-    hash_ip,
+    gerar_hash,
     hash_senha,
     ler_token_link,
-    verificar_senha,
 )
 from app.database import get_db
 from app.models import (
@@ -36,6 +36,7 @@ from app.models import (
     Click,
     InteresseDominio,
     Link,
+    Tentativa,
     TesteVisitante,
     User,
     Visita,
@@ -51,6 +52,7 @@ from app.schemas import (
     ContasResponse,
     DashboardResumo,
     EvolucaoResponse,
+    ExcluirConta,
     InteresseDominioCreate,
     InteresseDominioResponse,
     LinkAdmin,
@@ -128,13 +130,21 @@ GUARDAR_VISITAS = timedelta(days=90)
 MAX_APARELHOS_POR_DIA = 1000  # protege o banco grátis se alguém tentar encher a tabela
 APARELHOS_NA_LISTA = 100
 VISITAS_POR_APARELHO = 10
+MAX_APARELHOS_POR_IP = 20  # por dia: uma pessoa só não consegue gastar o limite de todos
+MAX_CLIQUES_POR_DIA = 10_000  # por link; depois disso ele redireciona, mas não conta
+LINKS_POR_DIA = int(os.getenv("LINKS_POR_DIA", "200"))  # por conta
+CADASTROS_POR_DIA = int(os.getenv("CADASTROS_POR_DIA", "20"))  # por IP
+SENHAS_ERRADAS = 5  # por pessoa e conta, a cada JANELA_SENHA
+SENHAS_ERRADAS_POR_IP = 30  # somando todas as contas que ela tentar
+JANELA_SENHA = timedelta(minutes=15)
+UM_DIA = timedelta(days=1)
 GUARDAR_HISTORICO = timedelta(days=90)
 ITENS_NA_LISTA = 100  # nas telas do administrador
 
 
 def validar_destino(url: HttpUrl, request: Request) -> str:
     """Um link curto que aponta para outro link curto pode criar um redirecionamento sem fim."""
-    if url.host in {*DOMINIOS_CURTOS, request.url.hostname}:
+    if (url.host or "").rstrip(".") in {*DOMINIOS_CURTOS, request.url.hostname}:
         raise HTTPException(status_code=400, detail="Esse endereço já é um link curto do LinkLab.")
     return str(url)
 
@@ -178,6 +188,56 @@ def cliques_por_data(db: Session, user_id: int, desde: date) -> dict[date, int]:
     return dict(linhas)
 
 
+def ip_do_visitante(request: Request) -> str:
+    # A Vercel preenche o x-real-ip; o visitante não consegue falsificar
+    return request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+
+
+def limitar(db: Session, limites: dict[str, int], janela: timedelta, mensagem: str) -> list[int]:
+    """Registra uma tentativa em cada chave, ou recusa se alguma já chegou ao seu limite.
+
+    Fica no banco porque na Vercel cada instância tem a própria memória. A tentativa é salva
+    antes de conferir a senha, senão pedidos simultâneos furariam o limite.
+    """
+    agora = datetime.now(FUSO)
+    maximos = {gerar_hash(chave): maximo for chave, maximo in limites.items()}
+    for chave in sorted(maximos):  # sempre na mesma ordem, para dois pedidos não se travarem
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtext(chave))))
+    for chave, maximo in maximos.items():
+        usadas = (
+            db.query(func.count(Tentativa.id))
+            .filter(Tentativa.chave == chave, Tentativa.criado_em > agora - janela)
+            .scalar()
+        )
+        if usadas >= maximo:
+            db.rollback()
+            raise HTTPException(status_code=429, detail=mensagem)
+
+    novas = [Tentativa(chave=chave, criado_em=agora) for chave in maximos]
+    db.add_all(novas)
+    db.query(Tentativa).filter(Tentativa.criado_em < agora - UM_DIA).delete()
+    db.flush()
+    ids = [nova.id for nova in novas]
+    db.commit()
+    return ids
+
+
+def exigir_senha(db: Session, request: Request, usuario: User | None, email: str, senha: str,
+                 erro: HTTPException):
+    """Confere a senha com limite de erros. Acertar não gasta tentativa."""
+    ip = ip_do_visitante(request)
+    tentativas = limitar(
+        db,
+        {f"senha:{ip}:{email.lower()}": SENHAS_ERRADAS, f"senha:{ip}": SENHAS_ERRADAS_POR_IP},
+        JANELA_SENHA,
+        "Muitas tentativas. Tente de novo em 15 minutos.",
+    )
+    if not conferir_login(usuario, senha):
+        raise erro
+    db.query(Tentativa).filter(Tentativa.id.in_(tentativas)).delete()
+    db.commit()
+
+
 # ---------- Autenticação ----------
 
 def criar_conta(db: Session, dados: UsuarioRegistrar) -> User:
@@ -201,17 +261,23 @@ def criar_conta(db: Session, dados: UsuarioRegistrar) -> User:
     return novo_usuario
 
 @router.post("/auth/registrar", response_model=UsuarioResponse)
-def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
+def registrar(dados: UsuarioRegistrar, request: Request, db: Session = Depends(get_db)):
+    limitar(
+        db,
+        {f"cadastro:{ip_do_visitante(request)}": CADASTROS_POR_DIA},
+        UM_DIA,
+        "Muitos cadastros feitos daqui. Tente de novo amanhã.",
+    )
     usuario = criar_conta(db, dados)
     logger.info(f"Usuário registrado: {usuario.id}")
     return usuario
 
 @router.post("/auth/login", response_model=Token)
-def login(dados: UsuarioLogin, db: Session = Depends(get_db)):
+def login(dados: UsuarioLogin, request: Request, db: Session = Depends(get_db)):
     usuario = buscar_usuario_por_email(db, dados.email)
 
-    if not usuario or not verificar_senha(dados.senha, usuario.senha_hash):
-        raise HTTPException(status_code=401, detail="E-mail ou senha incorretos")
+    erro = HTTPException(status_code=401, detail="E-mail ou senha incorretos")
+    exigir_senha(db, request, usuario, dados.email, dados.senha, erro)
 
     if usuario.bloqueado_em:
         raise HTTPException(status_code=403, detail="Esta conta está bloqueada.")
@@ -249,7 +315,18 @@ def criar_link(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    novo_link = salvar_link(db, validar_destino(link.url_original, request), usuario_atual.id)
+    destino = validar_destino(link.url_original, request)
+    # Um pedido por vez para a mesma conta, senão pedidos simultâneos furam o limite
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"links:{usuario_atual.id}"))))
+    criados_hoje = (
+        db.query(func.count(Link.id))
+        .filter(Link.user_id == usuario_atual.id, Link.criado_em > datetime.now(FUSO) - UM_DIA)
+        .scalar()
+    )
+    if criados_hoje >= LINKS_POR_DIA:
+        raise HTTPException(status_code=429, detail="Limite diário de links atingido.")
+
+    novo_link = salvar_link(db, destino, usuario_atual.id)
     logger.info(f"Link criado: {novo_link.codigo_curto} (usuário {usuario_atual.id})")
     return novo_link
 
@@ -257,8 +334,8 @@ def criar_link(
 def criar_link_teste(link: LinkCreate, request: Request, db: Session = Depends(get_db)):
     """Link de teste para quem ainda não tem conta, com limite diário por IP."""
     destino = validar_destino(link.url_original, request)
-    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
-    ip_hash = hash_ip(ip)
+    ip = ip_do_visitante(request)
+    ip_hash = gerar_hash(ip)
     # Um pedido por vez para o mesmo IP, senão pedidos simultâneos furam o limite
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext(ip_hash))))
     ultimas_24h = datetime.now(FUSO) - timedelta(days=1)
@@ -428,6 +505,12 @@ def registrar_visita(dados: VisitaCreate, request: Request, db: Session = Depend
         )
         if novos_hoje >= MAX_APARELHOS_POR_DIA:
             raise HTTPException(status_code=429, detail="Limite diário de registros atingido.")
+        limitar(
+            db,
+            {f"aparelho:{ip_do_visitante(request)}": MAX_APARELHOS_POR_IP},
+            UM_DIA,
+            "Limite diário de registros atingido.",
+        )
 
         ua = parse_user_agent(user_agent)
         modelo = dados.modelo or (ua.device.model if tipo != "desktop" else None)
@@ -705,11 +788,20 @@ def admin_resumo(db: Session = Depends(get_db), _: User = Depends(get_admin)):
 def admin_historico(db: Session = Depends(get_db), _: User = Depends(get_admin)):
     return db.query(AcaoAdmin).order_by(AcaoAdmin.id.desc()).limit(ITENS_NA_LISTA).all()
 
-# ---------- Rotas públicas (estatísticas + redirect) ----------
+# ---------- Estatísticas de um link + redirect público ----------
 
 @router.get("/stats/{codigo}", response_model=StatsResponse)
-def estatisticas(codigo: str, db: Session = Depends(get_db)):
-    link = db.query(Link).filter(Link.codigo_curto == codigo).first()
+def estatisticas(
+    codigo: str,
+    db: Session = Depends(get_db),
+    usuario_atual: User = Depends(get_current_user),
+):
+    """Só para o dono do link."""
+    link = (
+        db.query(Link)
+        .filter(Link.codigo_curto == codigo, Link.user_id == usuario_atual.id)
+        .first()
+    )
 
     if not link:
         raise HTTPException(status_code=404, detail="Link não encontrado")
@@ -721,6 +813,14 @@ def estatisticas(codigo: str, db: Session = Depends(get_db)):
         url_original=link.url_original,
         total_clicks=total,
         criado_em=link.criado_em,
+    )
+
+def cliques_de_hoje(db: Session, link_id: int) -> int:
+    hoje = datetime.now(FUSO).date()
+    return (
+        db.query(func.count(Click.id))
+        .filter(Click.link_id == link_id, Click.timestamp >= inicio_do_dia(hoje))
+        .scalar()
     )
 
 @router.get("/{codigo}")
@@ -741,7 +841,7 @@ def redirecionar(codigo: str, request: Request, db: Session = Depends(get_db)):
     # Prévias de link (LinkedIn, WhatsApp...) também acessam a URL; não contam como clique.
     dispositivo, robo = interpretar_user_agent(request.headers.get("user-agent", ""))
     destino = link.url_original
-    if not robo:
+    if not robo and cliques_de_hoje(db, link.id) < MAX_CLIQUES_POR_DIA:
         db.add(Click(link_id=link.id, device_type=dispositivo))
         db.commit()
 
@@ -828,17 +928,23 @@ def remover_interesse_dominio(
 @router.put("/auth/senha")
 def alterar_senha(
     dados: AlterarSenha,
+    request: Request,
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
-    if not verificar_senha(dados.senha_atual, usuario_atual.senha_hash):
-        raise HTTPException(status_code=400, detail="Senha atual incorreta")
+    """Derruba as outras sessões; quem trocou continua com o token novo da resposta."""
+    erro = HTTPException(status_code=400, detail="Senha atual incorreta")
+    exigir_senha(db, request, usuario_atual, usuario_atual.email, dados.senha_atual, erro)
 
     usuario_atual.senha_hash = hash_senha(dados.nova_senha)
+    usuario_atual.versao_sessao += 1
     db.commit()
 
     logger.info(f"Senha alterada: {usuario_atual.id}")
-    return {"detail": "Senha alterada com sucesso"}
+    return {
+        "detail": "Senha alterada com sucesso",
+        "access_token": criar_token_login(usuario_atual),
+    }
 
 def apagar_conta(db: Session, usuario: User):
     # O e-mail do admin é reservado: se a conta sumisse, ninguém conseguiria criá-la de novo
@@ -851,9 +957,14 @@ def apagar_conta(db: Session, usuario: User):
 
 @router.delete("/auth/me")
 def excluir_conta(
+    dados: ExcluirConta,
+    request: Request,
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
+    erro = HTTPException(status_code=400, detail="Senha incorreta")
+    exigir_senha(db, request, usuario_atual, usuario_atual.email, dados.senha, erro)
+
     user_id = usuario_atual.id
     apagar_conta(db, usuario_atual)
 

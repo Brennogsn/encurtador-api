@@ -48,6 +48,15 @@ class TesteVisitante(Base):
     ip_hash = Column(String, index=True, nullable=False)
     criado_em = Column(DateTime(timezone=True), server_default=func.now())
 
+class Tentativa(Base):
+    """Ações repetidas recentes (login errado, cadastro...) para limitar abusos; some em 24 horas."""
+
+    __tablename__ = "tentativas"
+
+    id = Column(Integer, primary_key=True)
+    chave = Column(String, index=True, nullable=False)  # hash: não guarda o IP nem o e-mail
+    criado_em = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
 class InteresseDominio(Base):
     """Lista de espera do domínio personalizado: um domínio por usuário."""
 

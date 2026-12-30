@@ -9,9 +9,27 @@ from sqlalchemy import inspect, text
 from app import auth, routes
 from app.database import SessionLocal, engine, normalizar_url, preparar_banco
 from app.main import app
-from app.models import AcaoAdmin, Aparelho, Click, Link
+from app.models import AcaoAdmin, Aparelho, Click, Link, Tentativa
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def sem_tentativas_anteriores():
+    """Os testes usam todos o mesmo IP: os limites começam zerados em cada um."""
+    with SessionLocal() as db:
+        db.query(Tentativa).delete()
+        db.commit()
+
+
+def excluir_a_propria_conta(headers, senha="senha12345"):
+    return client.request("DELETE", "/auth/me", headers=headers, json={"senha": senha})
+
+
+def entrar(email, senha, ip="10.0.0.1"):
+    return client.post(
+        "/auth/login", json={"email": email, "senha": senha}, headers={"x-real-ip": ip}
+    )
 
 
 def criar_usuario_e_logar():
@@ -163,13 +181,17 @@ def test_estatisticas_link_existente():
     client.get(f"/{codigo}", follow_redirects=False)
     client.get(f"/{codigo}", follow_redirects=False)
 
-    response = client.get(f"/stats/{codigo}")
+    assert client.get(f"/stats/{codigo}").status_code == 401
+    outro, _ = criar_usuario_e_logar()
+    assert client.get(f"/stats/{codigo}", headers=outro).status_code == 404
+    response = client.get(f"/stats/{codigo}", headers=headers)
     assert response.status_code == 200
     assert response.json()["total_clicks"] == 2
 
 
 def test_estatisticas_codigo_inexistente():
-    response = client.get("/stats/nao-existe-esse")
+    headers, _ = criar_usuario_e_logar()
+    response = client.get("/stats/nao-existe-esse", headers=headers)
     assert response.status_code == 404
 
 
@@ -322,11 +344,17 @@ def test_alterar_senha_e_excluir_conta():
     errada = {"senha_atual": "nao-e-essa", "nova_senha": "outrasenha1"}
     assert client.put("/auth/senha", json=errada, headers=headers).status_code == 400
     certa = {"senha_atual": "senha12345", "nova_senha": "outrasenha1"}
-    assert client.put("/auth/senha", json=certa, headers=headers).status_code == 200
-    login = client.post("/auth/login", json={"email": email, "senha": "outrasenha1"})
-    assert login.status_code == 200
+    outro_aparelho = {"Authorization": f"Bearer {entrar(email, 'senha12345').json()['access_token']}"}
+    troca = client.put("/auth/senha", json=certa, headers=headers)
+    assert troca.status_code == 200
+    # As sessões antigas caem; quem trocou segue com o token novo
+    assert client.get("/auth/me", headers=outro_aparelho).status_code == 401
+    assert client.get("/auth/me", headers=headers).status_code == 401
+    headers = {"Authorization": f"Bearer {troca.json()['access_token']}"}
+    assert entrar(email, "outrasenha1").status_code == 200
 
-    assert client.delete("/auth/me", headers=headers).status_code == 200
+    assert excluir_a_propria_conta(headers, "senha12345").status_code == 400
+    assert excluir_a_propria_conta(headers, "outrasenha1").status_code == 200
     assert client.get("/auth/me", headers=headers).status_code == 401
     assert client.get(f"/{codigo}", follow_redirects=False).status_code == 404
 
@@ -475,7 +503,7 @@ def test_lista_de_espera_de_dominio():
 
     assert client.delete(rota, headers=headers).json() == {"dominio": None}
     client.put(rota, json={"dominio": "loja.com"}, headers=headers)
-    assert client.delete("/auth/me", headers=headers).status_code == 200
+    assert excluir_a_propria_conta(headers).status_code == 200
 
 
 # ---------- Visitantes do site ----------
@@ -655,7 +683,7 @@ def test_conta_do_admin_nao_pode_ser_excluida(admin):
     conta = buscar_conta(admin, auth.ADMIN_EMAIL)
     assert conta["admin"] is True
     assert client.delete(f"/admin/contas/{conta['id']}", headers=admin).status_code == 400
-    assert client.delete("/auth/me", headers=admin).status_code == 400
+    assert excluir_a_propria_conta(admin).status_code == 400
     assert client.get("/auth/me", headers=admin).status_code == 200
 
 
@@ -819,3 +847,73 @@ def test_historico_antigo_e_apagado(admin):
     client.delete(rota, headers=admin)
     historico = client.get("/admin/historico", headers=admin).json()
     assert antiga not in [acao["descricao"] for acao in historico]
+
+
+def test_login_bloqueia_depois_de_cinco_senhas_erradas():
+    _, email = criar_usuario_e_logar()
+    for _ in range(routes.SENHAS_ERRADAS):
+        assert entrar(email, "errada123").status_code == 401
+    assert entrar(email, "senha12345").status_code == 429
+    # O dono, de outro lugar, continua entrando
+    assert entrar(email, "senha12345", ip="10.0.0.2").status_code == 200
+
+
+def test_acertar_a_senha_nao_gasta_tentativa():
+    _, email = criar_usuario_e_logar()
+    for _ in range(routes.SENHAS_ERRADAS * 2):
+        assert entrar(email, "senha12345").status_code == 200
+
+
+def test_limite_de_senha_resiste_a_pedidos_simultaneos():
+    _, email = criar_usuario_e_logar()
+    status = em_paralelo(lambda: entrar(email, "errada123").status_code, 12)
+    assert sorted(set(status)) == [401, 429]
+    assert status.count(401) == routes.SENHAS_ERRADAS
+
+
+def test_login_bloqueia_quem_tenta_muitas_contas():
+    for i in range(routes.SENHAS_ERRADAS_POR_IP):
+        assert entrar(f"ninguem{i}@teste.com", "errada123").status_code == 401
+    assert entrar("mais-um@teste.com", "errada123").status_code == 429
+
+
+def test_limites_de_cadastro_links_e_cliques(monkeypatch):
+    headers, _ = criar_usuario_e_logar()
+    codigo = criar_codigo(headers)
+
+    monkeypatch.setattr(routes, "CADASTROS_POR_DIA", 1)
+    dados = {"nome": "x", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
+    assert client.post("/auth/registrar", json=dados).status_code == 429
+
+    monkeypatch.setattr(routes, "LINKS_POR_DIA", 1)
+    novo = client.post("/shorten", json={"url_original": "https://github.com"}, headers=headers)
+    assert novo.status_code == 429
+
+    monkeypatch.setattr(routes, "MAX_CLIQUES_POR_DIA", 2)
+    for _ in range(3):
+        assert client.get(f"/{codigo}", follow_redirects=False).status_code == 307
+    assert client.get(f"/stats/{codigo}", headers=headers).json()["total_clicks"] == 2
+
+
+@pytest.mark.parametrize(
+    "dados",
+    [
+        {"nome": "a" * 101},
+        {"senha": "a" * 73},
+        {"senha": "com\0nulo12"},
+    ],
+)
+def test_cadastro_recusa_dados_invalidos(dados):
+    corpo = {"nome": "x", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345", **dados}
+    assert client.post("/auth/registrar", json=corpo).status_code == 422
+
+
+def test_dados_que_o_banco_recusa_nao_viram_erro_500(admin):
+    assert client.get("/%00").status_code == 400
+    assert client.delete("/admin/contas/99999999999999", headers=admin).status_code == 400
+
+
+def test_link_curto_com_ponto_no_fim_tambem_e_recusado():
+    headers, _ = criar_usuario_e_logar()
+    destino = {"url_original": "https://lklab.vercel.app./a"}
+    assert client.post("/shorten", json=destino, headers=headers).status_code == 400
