@@ -42,7 +42,7 @@ def obter_chave_jwt() -> str:
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# Conta que pode ver os visitantes do site. Sem ela configurada, ninguém vê.
+# Conta de administrador do site. Sem ela configurada, ninguém é administrador.
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=True)
@@ -115,5 +115,5 @@ def eh_admin(usuario: User) -> bool:
 
 def get_admin(usuario: User = Depends(get_current_user)) -> User:
     if not eh_admin(usuario):
-        raise HTTPException(status_code=403, detail="Só o dono do site pode ver esta página.")
+        raise HTTPException(status_code=403, detail="Só o administrador pode fazer isso.")
     return usuario

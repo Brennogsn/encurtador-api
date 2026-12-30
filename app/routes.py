@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import HttpUrl
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -36,6 +36,8 @@ from app.schemas import (
     AparelhoResponse,
     CliquesPorDia,
     CliquesPorDispositivo,
+    ContaAdmin,
+    ContasResponse,
     DashboardResumo,
     EvolucaoResponse,
     InteresseDominioCreate,
@@ -100,6 +102,7 @@ GUARDAR_VISITAS = timedelta(days=90)
 MAX_APARELHOS_POR_DIA = 1000  # protege o banco grátis se alguém tentar encher a tabela
 APARELHOS_NA_LISTA = 100
 VISITAS_POR_APARELHO = 10
+CONTAS_NA_LISTA = 100
 
 
 def validar_destino(url: HttpUrl, request: Request) -> str:
@@ -150,8 +153,7 @@ def cliques_por_data(db: Session, user_id: int, desde: date) -> dict[date, int]:
 
 # ---------- Autenticação ----------
 
-@router.post("/auth/registrar", response_model=UsuarioResponse)
-def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
+def criar_conta(db: Session, dados: UsuarioRegistrar) -> User:
     # O e-mail do admin fica reservado mesmo se a conta dele for excluída
     if eh_email_admin(dados.email) or buscar_usuario_por_email(db, dados.email):
         raise HTTPException(status_code=400, detail="E-mail já cadastrado")
@@ -169,8 +171,13 @@ def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="E-mail já cadastrado")
     db.refresh(novo_usuario)
 
-    logger.info(f"Usuário registrado: {novo_usuario.id}")
     return novo_usuario
+
+@router.post("/auth/registrar", response_model=UsuarioResponse)
+def registrar(dados: UsuarioRegistrar, db: Session = Depends(get_db)):
+    usuario = criar_conta(db, dados)
+    logger.info(f"Usuário registrado: {usuario.id}")
+    return usuario
 
 @router.post("/auth/login", response_model=Token)
 def login(dados: UsuarioLogin, db: Session = Depends(get_db)):
@@ -474,6 +481,58 @@ def listar_visitantes(db: Session = Depends(get_db), _: User = Depends(get_admin
         ],
     )
 
+# ---------- Administração de contas ----------
+
+@router.get("/admin/contas", response_model=ContasResponse)
+def listar_contas(busca: str = "", db: Session = Depends(get_db), _: User = Depends(get_admin)):
+    """As contas mais novas primeiro; `busca` procura no nome e no e-mail."""
+    filtro = or_(
+        User.nome.icontains(busca, autoescape=True),
+        User.email.icontains(busca, autoescape=True),
+    )
+    linhas = (
+        db.query(User, func.count(Link.id))
+        .outerjoin(Link, Link.user_id == User.id)
+        .filter(filtro)
+        .group_by(User.id)
+        .order_by(User.id.desc())
+        .limit(CONTAS_NA_LISTA)
+        .all()
+    )
+    return ContasResponse(
+        total=db.query(func.count(User.id)).filter(filtro).scalar(),
+        contas=[
+            ContaAdmin(
+                id=conta.id,
+                nome=conta.nome,
+                email=conta.email,
+                criado_em=conta.criado_em,
+                admin=eh_admin(conta),
+                total_links=total_links,
+            )
+            for conta, total_links in linhas
+        ],
+    )
+
+@router.post("/admin/contas", response_model=UsuarioResponse, status_code=201)
+def admin_criar_conta(
+    dados: UsuarioRegistrar, db: Session = Depends(get_db), admin: User = Depends(get_admin)
+):
+    conta = criar_conta(db, dados)
+    logger.info(f"Conta {conta.id} criada pelo administrador {admin.id}")
+    return conta
+
+@router.delete("/admin/contas/{conta_id}", status_code=204)
+def admin_excluir_conta(
+    conta_id: int, db: Session = Depends(get_db), admin: User = Depends(get_admin)
+):
+    """Apaga a conta, os links e os cliques dela."""
+    conta = db.get(User, conta_id)
+    if not conta:
+        raise HTTPException(status_code=404, detail="Conta não encontrada")
+    apagar_conta(db, conta)
+    logger.info(f"Conta {conta_id} excluída pelo administrador {admin.id}")
+
 # ---------- Rotas públicas (estatísticas + redirect) ----------
 
 @router.get("/stats/{codigo}", response_model=StatsResponse)
@@ -604,14 +663,22 @@ def alterar_senha(
     logger.info(f"Senha alterada: {usuario_atual.id}")
     return {"detail": "Senha alterada com sucesso"}
 
+def apagar_conta(db: Session, usuario: User):
+    # O e-mail do admin é reservado: se a conta sumisse, ninguém conseguiria criá-la de novo
+    if eh_admin(usuario):
+        raise HTTPException(
+            status_code=400, detail="A conta de administrador não pode ser excluída."
+        )
+    db.delete(usuario)
+    db.commit()
+
 @router.delete("/auth/me")
 def excluir_conta(
     db: Session = Depends(get_db),
     usuario_atual: User = Depends(get_current_user),
 ):
     user_id = usuario_atual.id
-    db.delete(usuario_atual)
-    db.commit()
+    apagar_conta(db, usuario_atual)
 
     logger.info(f"Conta excluída: {user_id}")
     return {"detail": "Conta excluída com sucesso"}

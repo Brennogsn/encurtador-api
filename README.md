@@ -134,6 +134,8 @@ tests/
 | POST   | `/visitas`         | não          | Registra a visita de um aparelho ao site |
 | DELETE | `/visitas/{id}`    | não          | Apaga o histórico de um aparelho    |
 | GET    | `/visitas`         | sim (`ADMIN_EMAIL`) | Lista os aparelhos que visitaram o site |
+| GET, POST | `/admin/contas` | sim (`ADMIN_EMAIL`) | Lista e cria contas |
+| DELETE | `/admin/contas/{id}` | sim (`ADMIN_EMAIL`) | Exclui uma conta e todos os dados dela |
 | GET    | `/stats/{codigo}`  | não          | Estatísticas de um link             |
 | GET    | `/{codigo}`        | não          | Redireciona e conta o clique        |
 

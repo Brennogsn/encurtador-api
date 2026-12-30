@@ -583,8 +583,72 @@ def test_codigo_de_aparelho_invalido():
     assert visitar("123").status_code == 422
 
 
-def test_email_do_admin_fica_reservado(admin):
-    email = auth.ADMIN_EMAIL
-    assert client.delete("/auth/me", headers=admin).status_code == 200
+def test_email_do_admin_fica_reservado(monkeypatch):
+    # Ainda sem conta: ninguém pode se cadastrar com ele e virar administrador
+    email = f"admin_{uuid.uuid4().hex[:10]}@teste.com"
+    monkeypatch.setattr(auth, "ADMIN_EMAIL", email)
     dados = {"nome": "Outro", "email": email.upper(), "senha": "senha12345"}
     assert client.post("/auth/registrar", json=dados).status_code == 400
+
+
+# ---------- Administração de contas ----------
+
+def buscar_conta(admin, email):
+    dados = client.get("/admin/contas", params={"busca": email}, headers=admin).json()
+    return next((conta for conta in dados["contas"] if conta["email"] == email), None)
+
+
+def test_so_o_admin_gerencia_contas(admin):
+    alvo = buscar_conta(admin, auth.ADMIN_EMAIL)["id"]
+    comum, email = criar_usuario_e_logar()
+    outro = buscar_conta(admin, email)["id"]
+    nova = {"nome": "X", "email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
+
+    for headers, esperado in ((None, 401), (comum, 403)):
+        assert client.get("/admin/contas", headers=headers).status_code == esperado
+        assert client.post("/admin/contas", json=nova, headers=headers).status_code == esperado
+        for conta_id in (alvo, outro):
+            resposta = client.delete(f"/admin/contas/{conta_id}", headers=headers)
+            assert resposta.status_code == esperado
+    assert buscar_conta(admin, nova["email"]) is None
+    assert buscar_conta(admin, email) is not None
+
+
+def test_admin_cria_conta_que_consegue_entrar(admin):
+    login = {"email": f"{uuid.uuid4().hex}@teste.com", "senha": "senha12345"}
+    resposta = client.post("/admin/contas", json={"nome": "Nova", **login}, headers=admin)
+    assert resposta.status_code == 201
+    assert "senha" not in resposta.text
+    assert client.post("/auth/login", json=login).status_code == 200
+    assert buscar_conta(admin, login["email"])["admin"] is False
+    repetida = client.post("/admin/contas", json={"nome": "Nova", **login}, headers=admin)
+    assert repetida.status_code == 400
+
+
+def test_admin_exclui_conta_com_links_e_cliques(admin):
+    comum, email = criar_usuario_e_logar()
+    link = client.post("/shorten", json={"url_original": "https://exemplo.com"}, headers=comum)
+    codigo = link.json()["codigo_curto"]
+    client.get(f"/{codigo}", follow_redirects=False)
+    client.put("/dominios/interesse", json={"dominio": "loja.com"}, headers=comum)
+    conta = buscar_conta(admin, email)
+    assert conta["total_links"] == 1
+
+    rota = f"/admin/contas/{conta['id']}"
+    assert client.delete(rota, headers=admin).status_code == 204
+    assert client.delete(rota, headers=admin).status_code == 404
+    assert client.get("/auth/me", headers=comum).status_code == 401
+    assert client.get(f"/{codigo}", follow_redirects=False).status_code == 404
+
+
+def test_conta_do_admin_nao_pode_ser_excluida(admin):
+    conta = buscar_conta(admin, auth.ADMIN_EMAIL)
+    assert conta["admin"] is True
+    assert client.delete(f"/admin/contas/{conta['id']}", headers=admin).status_code == 400
+    assert client.delete("/auth/me", headers=admin).status_code == 400
+    assert client.get("/auth/me", headers=admin).status_code == 200
+
+
+def test_busca_de_contas_nao_trata_simbolos_como_curinga(admin):
+    dados = client.get("/admin/contas", params={"busca": "%"}, headers=admin).json()
+    assert dados == {"total": 0, "contas": []}
