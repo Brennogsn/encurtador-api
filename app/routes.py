@@ -411,7 +411,8 @@ def registrar_visita(dados: VisitaCreate, request: Request, db: Session = Depend
     """Chamada pelo site. Reconhece o aparelho pelo código aleatório salvo no navegador."""
     user_agent = request.headers.get("user-agent", "")
     tipo, robo = interpretar_user_agent(user_agent)
-    if robo:
+    # A Vercel abre o site com um Chrome automático ("HeadlessChrome") a cada publicação
+    if robo or "Headless" in user_agent:
         return
 
     agora = datetime.now(FUSO)

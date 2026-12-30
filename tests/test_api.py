@@ -546,9 +546,16 @@ def test_so_o_admin_ve_os_visitantes(admin, monkeypatch):
     assert client.get("/visitas", headers=admin).status_code == 403
 
 
-def test_robo_nao_conta_como_visitante(admin):
+@pytest.mark.parametrize(
+    "user_agent",
+    [
+        "Mozilla/5.0 (compatible; Googlebot/2.1)",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/140.0.0.0 Safari/537.36",
+    ],
+)
+def test_robo_nao_conta_como_visitante(admin, user_agent):
     aparelho = str(uuid.uuid4())
-    visitar(aparelho, user_agent="Mozilla/5.0 (compatible; Googlebot/2.1)")
+    visitar(aparelho, user_agent=user_agent)
     assert buscar_aparelho(admin, aparelho) is None
 
 
