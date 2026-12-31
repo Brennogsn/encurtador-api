@@ -918,3 +918,13 @@ def test_link_curto_com_ponto_no_fim_tambem_e_recusado():
     headers, _ = criar_usuario_e_logar()
     destino = {"url_original": "https://lklab.vercel.app./a"}
     assert client.post("/shorten", json=destino, headers=headers).status_code == 400
+
+
+def test_login_com_apelido_admin(monkeypatch):
+    _, email = criar_usuario_e_logar()
+    monkeypatch.setattr(contas, "ADMIN_EMAIL", email)
+    assert entrar(" Admin ", "senha12345").status_code == 200
+    assert entrar("admin", "errada123").status_code == 401
+    assert entrar("fulano", "senha12345").status_code == 422
+    monkeypatch.setattr(contas, "ADMIN_EMAIL", "")
+    assert entrar("admin", "senha12345").status_code == 401

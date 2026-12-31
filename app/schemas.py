@@ -31,6 +31,12 @@ def exigir_ate_72_bytes(senha: str) -> str:
     return senha
 
 
+def exigir_admin(valor: str) -> str:
+    if valor != "admin":
+        raise ValueError("Digite um e-mail válido.")
+    return valor
+
+
 # Senha digitada para conferir: aceita as longas, criadas antes do limite de 72
 SenhaDigitada = Annotated[str, Field(max_length=1024), AfterValidator(exigir_senha_valida)]
 SenhaNova = Annotated[SenhaDigitada, Field(min_length=8), AfterValidator(exigir_ate_72_bytes)]
@@ -75,8 +81,12 @@ class UsuarioRegistrar(BaseModel):
     email: EmailStr
     senha: SenhaNova
 
+# "admin" é o atalho para a conta de administrador
+ApelidoAdmin = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True), AfterValidator(exigir_admin)]
+
+
 class UsuarioLogin(BaseModel):
-    email: EmailStr
+    email: EmailStr | ApelidoAdmin
     senha: SenhaDigitada
 
 class UsuarioResponse(BaseModel):

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.auth import (
+    ADMIN_EMAIL,
     criar_token_login,
     eh_admin,
     get_current_user,
@@ -53,10 +54,11 @@ def registrar(dados: UsuarioRegistrar, request: Request, db: Session = Depends(g
 
 @router.post("/auth/login", response_model=Token)
 def login(dados: UsuarioLogin, request: Request, db: Session = Depends(get_db)):
-    usuario = buscar_usuario_por_email(db, dados.email)
+    email = ADMIN_EMAIL if dados.email == "admin" else dados.email
+    usuario = buscar_usuario_por_email(db, email)
 
     erro = HTTPException(status_code=401, detail="E-mail ou senha incorretos")
-    exigir_senha(db, request, usuario, dados.email, dados.senha, erro)
+    exigir_senha(db, request, usuario, email, dados.senha, erro)
 
     if usuario.bloqueado_em:
         raise HTTPException(status_code=403, detail="Esta conta está bloqueada.")
